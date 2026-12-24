@@ -168,6 +168,8 @@ export const api = {
       if (groupId) params.set('groupId', groupId);
       return apiRequest(`/settlements?${params.toString()}`);
     },
+    plan: (groupId) =>
+      apiRequest(`/settlements/plan/${encodeURIComponent(groupId)}`),
     get: (id) => apiRequest(`/settlements/${encodeURIComponent(id)}`),
     create: (data) =>
       apiRequest('/settlements', {

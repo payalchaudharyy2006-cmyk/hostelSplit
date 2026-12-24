@@ -83,6 +83,9 @@ function App() {
     summary: null,
     settlements: [],
   });
+  const [selectedPlanGroupId, setSelectedPlanGroupId] = useState('');
+  const [settlementPlan, setSettlementPlan] = useState(null);
+  const [prefillSettlement, setPrefillSettlement] = useState(null);
 
   const [loadingMap, setLoadingMap] = useState({});
   const [errorMap, setErrorMap] = useState({});
@@ -119,6 +122,9 @@ function App() {
     setEditingExpense(null);
     setBalancesData({ summary: null, balances: [] });
     setSettlementsData({ summary: null, settlements: [] });
+    setSelectedPlanGroupId('');
+    setSettlementPlan(null);
+    setPrefillSettlement(null);
     setErrorMap({});
     setLoadingMap({});
     setStatusBanner(null);
@@ -247,11 +253,32 @@ function App() {
     setKeyState(setErrorMap, 'groups', '');
     try {
       const res = await api.groups.list();
-      setGroups(res.groups || []);
+      const loaded = res.groups || [];
+      setGroups(loaded);
+      setSelectedPlanGroupId((prev) =>
+        prev && loaded.some((g) => g.id === prev) ? prev : loaded[0]?.id || ''
+      );
     } catch (err) {
       setKeyState(setErrorMap, 'groups', err.message);
     } finally {
       setKeyState(setLoadingMap, 'groups', false);
+    }
+  }, []);
+
+  const loadSettlementPlan = useCallback(async (groupId) => {
+    if (!groupId) {
+      setSettlementPlan(null);
+      return;
+    }
+    setKeyState(setLoadingMap, 'plan', true);
+    setKeyState(setErrorMap, 'plan', '');
+    try {
+      const res = await api.settlements.plan(groupId);
+      setSettlementPlan(res);
+    } catch (err) {
+      setKeyState(setErrorMap, 'plan', err.message);
+    } finally {
+      setKeyState(setLoadingMap, 'plan', false);
     }
   }, []);
 
@@ -313,6 +340,7 @@ function App() {
       loadGroups();
     } else if (view === 'balances') {
       loadBalances();
+      loadGroups();
     } else if (view === 'settlements') {
       loadSettlements();
       loadGroups();
@@ -326,7 +354,15 @@ function App() {
     loadExpenses,
     loadBalances,
     loadSettlements,
+    expenseFilters,
   ]);
+
+  useEffect(() => {
+    if (!currentUser || authChecking) return;
+    if ((view === 'balances' || view === 'settlements') && selectedPlanGroupId) {
+      loadSettlementPlan(selectedPlanGroupId);
+    }
+  }, [currentUser, authChecking, view, selectedPlanGroupId, loadSettlementPlan]);
 
   const handleLoginSuccess = async ({ email, password, rememberMe }) => {
     const res = await api.auth.login({ email, password });
@@ -526,12 +562,34 @@ function App() {
 
   const handleCreateSettlement = async (payload) => {
     await api.settlements.create(payload);
-    await Promise.all([loadSettlements(), loadBalances()]);
+    await Promise.all([
+      loadSettlements(),
+      loadBalances(),
+      loadDashboard(),
+      loadSettlementPlan(payload.groupId || selectedPlanGroupId),
+    ]);
   };
 
   const handleMarkAsSettled = async (settlementId) => {
     await api.settlements.markSettled(settlementId, 'Marked manually');
-    await Promise.all([loadSettlements(), loadBalances()]);
+    await Promise.all([
+      loadSettlements(),
+      loadBalances(),
+      loadDashboard(),
+      loadSettlementPlan(selectedPlanGroupId),
+    ]);
+  };
+
+  const handleRecordFromPlan = (groupId, tx) => {
+    setSelectedPlanGroupId(groupId);
+    setPrefillSettlement({
+      groupId,
+      fromEmail: tx.fromEmail,
+      toEmail: tx.toEmail,
+      amount: tx.amount,
+      note: 'Settlement per optimized plan',
+    });
+    navigate('settlements');
   };
 
   if (authChecking) {
@@ -975,9 +1033,17 @@ function App() {
           <BalancesPage
             balances={balancesData.balances}
             summary={balancesData.summary}
+            groups={groups}
+            selectedGroupId={selectedPlanGroupId}
+            settlementPlan={settlementPlan}
+            planLoading={Boolean(loadingMap.plan)}
+            planError={errorMap.plan || ''}
             loading={Boolean(loadingMap.balances)}
             error={errorMap.balances || ''}
+            onSelectGroup={(gid) => setSelectedPlanGroupId(gid)}
             onRetry={loadBalances}
+            onRetryPlan={() => loadSettlementPlan(selectedPlanGroupId)}
+            onRecordFromPlan={handleRecordFromPlan}
           />
         )}
 
@@ -986,6 +1052,14 @@ function App() {
             settlements={settlementsData.settlements}
             summary={settlementsData.summary}
             groups={groups}
+            selectedGroupId={selectedPlanGroupId}
+            settlementPlan={settlementPlan}
+            planLoading={Boolean(loadingMap.plan)}
+            planError={errorMap.plan || ''}
+            prefillSettlement={prefillSettlement}
+            onClearPrefill={() => setPrefillSettlement(null)}
+            onSelectGroup={(gid) => setSelectedPlanGroupId(gid)}
+            onRetryPlan={() => loadSettlementPlan(selectedPlanGroupId)}
             currentUser={currentUser}
             loading={Boolean(loadingMap.settlements)}
             error={errorMap.settlements || ''}

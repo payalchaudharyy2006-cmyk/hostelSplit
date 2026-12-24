@@ -4,6 +4,18 @@ export function toPaise(value) {
   return Math.round(num * 100);
 }
 
+export function hasMoreThanTwoDecimals(value, num) {
+  const raw = typeof value === 'string' ? value.trim() : String(value);
+  if (/^-?\d+\.\d{3,}$/.test(raw)) return true;
+  if (/[eE][+-]?\d+$/.test(raw)) {
+    const [mantissa, expPart] = raw.split(/[eE]/);
+    const exp = Number(expPart);
+    const fracDigits = (mantissa.split('.')[1] || '').length;
+    if (fracDigits - exp > 2) return true;
+  }
+  return Math.abs(num * 100 - Math.round(num * 100)) > 1e-6;
+}
+
 export function fromPaise(paise) {
   return Number((Number(paise || 0) / 100).toFixed(2));
 }

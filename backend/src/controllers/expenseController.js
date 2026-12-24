@@ -12,6 +12,7 @@ import {
   formatCurrency,
   formatDisplayDate,
   fromPaise,
+  hasMoreThanTwoDecimals,
   normalizeEmail,
   toPaise,
 } from '../utils/money.js';
@@ -80,18 +81,6 @@ function serializeExpense(expense, currentUserEmail, options = {}) {
     createdAt: expense.createdAt,
     updatedAt: expense.updatedAt,
   };
-}
-
-function hasMoreThanTwoDecimals(value, num) {
-  const raw = typeof value === 'string' ? value.trim() : String(value);
-  if (/^-?\d+\.\d{3,}$/.test(raw)) return true;
-  if (/[eE][+-]?\d+$/.test(raw)) {
-    const [mantissa, expPart] = raw.split(/[eE]/);
-    const exp = Number(expPart);
-    const fracDigits = (mantissa.split('.')[1] || '').length;
-    if (fracDigits - exp > 2) return true;
-  }
-  return Math.abs(num * 100 - Math.round(num * 100)) > 1e-6;
 }
 
 function parseFiniteAmount(value, fieldLabel = 'Amount') {
