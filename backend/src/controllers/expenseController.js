@@ -1,5 +1,7 @@
 import { Expense } from '../models/Expense.js';
 import { Group } from '../models/Group.js';
+import { GroupMember } from '../models/GroupMember.js';
+import { Split } from '../models/Split.js';
 import { AppError } from '../utils/AppError.js';
 import {
   calculateEqualShares,
@@ -9,6 +11,10 @@ import {
   normalizeEmail,
   toPaise,
 } from '../utils/money.js';
+import {
+  runWithOptionalTransaction,
+  withSession,
+} from '../utils/transaction.js';
 import { findAccessibleGroup } from './groupController.js';
 
 function serializeExpense(expense, currentUserEmail) {
@@ -252,21 +258,70 @@ export async function createExpense(req, res) {
     }
   }
 
-  const expense = await Expense.create({
-    description: trimmedDescription,
-    amountPaise: totalPaise,
-    amount: fromPaise(totalPaise),
-    groupId: group._id,
-    groupName: group.name,
-    paidBy: {
-      memberId: String(payerMember._id),
-      name: payerMember.name,
-      email: normalizeEmail(payerMember.email),
-    },
-    date: expenseDate,
-    splitType,
-    splits: computedSplits,
-    createdBy: req.user._id,
+  const expense = await runWithOptionalTransaction(async (session) => {
+    const createPayload = {
+      description: trimmedDescription,
+      amountPaise: totalPaise,
+      amount: fromPaise(totalPaise),
+      groupId: group._id,
+      groupName: group.name,
+      paidBy: {
+        memberId: String(payerMember._id),
+        name: payerMember.name,
+        email: normalizeEmail(payerMember.email),
+      },
+      date: expenseDate,
+      splitType,
+      splits: computedSplits,
+      createdBy: req.user._id,
+    };
+
+    const createdResult = session
+      ? await Expense.create([createPayload], { session })
+      : await Expense.create(createPayload);
+    const createdExpense = Array.isArray(createdResult)
+      ? createdResult[0]
+      : createdResult;
+
+    const existingGroupMembers = await GroupMember.find(
+      { groupId: group._id },
+      null,
+      withSession(session)
+    ).lean();
+    const gmByEmail = new Map(
+      existingGroupMembers.map((gm) => [normalizeEmail(gm.email), gm])
+    );
+    const embeddedByEmail = new Map(
+      (group.members || []).map((m) => [normalizeEmail(m.email), m])
+    );
+
+    const splitDocs = computedSplits.map((split) => {
+      const email = normalizeEmail(split.email);
+      const gm = gmByEmail.get(email);
+      const embedded = embeddedByEmail.get(email);
+      return {
+        expenseId: createdExpense._id,
+        groupId: group._id,
+        groupMemberId: gm?._id || null,
+        memberId: String(split.memberId),
+        userId: gm?.userId || embedded?.userId || null,
+        name: split.name,
+        email,
+        amountPaise: split.amountPaise,
+        amount: split.amount,
+      };
+    });
+
+    try {
+      await Split.insertMany(splitDocs, withSession(session));
+    } catch (syncError) {
+      if (!session && typeof createdExpense.deleteOne === 'function') {
+        await createdExpense.deleteOne();
+      }
+      throw syncError;
+    }
+
+    return createdExpense;
   });
 
   res.status(201).json({
@@ -292,7 +347,10 @@ export async function deleteExpense(req, res) {
     );
   }
 
-  await expense.deleteOne();
+  await runWithOptionalTransaction(async (session) => {
+    await Split.deleteMany({ expenseId: expense._id }, withSession(session));
+    await expense.deleteOne(withSession(session));
+  });
 
   res.status(200).json({
     status: 'success',

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { EMAIL_REGEX } from '../utils/money.js';
 
 export const GROUP_CATEGORIES = ['Hostel', 'Trip', 'Roommates', 'Other'];
 
@@ -16,6 +17,10 @@ const groupMemberSchema = new mongoose.Schema(
       required: [true, 'Member email is required.'],
       lowercase: true,
       trim: true,
+      validate: {
+        validator: (value) => EMAIL_REGEX.test(value),
+        message: 'Member email must be a valid email address.',
+      },
     },
     userId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -66,8 +71,12 @@ const groupSchema = new mongoose.Schema(
     },
   },
   {
+    collection: 'groups',
     timestamps: true,
   }
 );
+
+groupSchema.index({ createdBy: 1, createdAt: -1 });
+groupSchema.index({ 'members.email': 1 });
 
 export const Group = mongoose.model('Group', groupSchema);

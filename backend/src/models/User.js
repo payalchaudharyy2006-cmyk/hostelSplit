@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
+import { EMAIL_REGEX } from '../utils/money.js';
 
 const userSchema = new mongoose.Schema(
   {
@@ -16,6 +17,10 @@ const userSchema = new mongoose.Schema(
       unique: true,
       lowercase: true,
       trim: true,
+      validate: {
+        validator: (value) => EMAIL_REGEX.test(value),
+        message: 'Please provide a valid email address.',
+      },
     },
     password: {
       type: String,
@@ -31,6 +36,7 @@ const userSchema = new mongoose.Schema(
     },
   },
   {
+    collection: 'users',
     timestamps: true,
   }
 );

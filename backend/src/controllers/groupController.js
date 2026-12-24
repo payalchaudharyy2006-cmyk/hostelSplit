@@ -1,4 +1,5 @@
 import { Group, GROUP_CATEGORIES } from '../models/Group.js';
+import { GroupMember } from '../models/GroupMember.js';
 import { computeUserBalances } from '../services/balanceService.js';
 import { AppError } from '../utils/AppError.js';
 import {
@@ -8,6 +9,10 @@ import {
   getInitials,
   normalizeEmail,
 } from '../utils/money.js';
+import {
+  runWithOptionalTransaction,
+  withSession,
+} from '../utils/transaction.js';
 
 function serializeGroup(group, netBalancePaise = 0) {
   const netBalance = fromPaise(netBalancePaise);
@@ -128,13 +133,58 @@ export async function createGroup(req, res) {
     });
   }
 
-  const group = await Group.create({
-    name: trimmedName,
-    description: typeof description === 'string' ? description.trim() : '',
-    category: safeCategory,
-    initials: getInitials(trimmedName),
-    members: cleanMembers,
-    createdBy: req.user._id,
+  const creatorEmail = normalizeEmail(req.user.email);
+  const group = await runWithOptionalTransaction(async (session) => {
+    const createPayload = {
+      name: trimmedName,
+      description: typeof description === 'string' ? description.trim() : '',
+      category: safeCategory,
+      initials: getInitials(trimmedName),
+      members: cleanMembers,
+      createdBy: req.user._id,
+    };
+
+    const createdResult = session
+      ? await Group.create([createPayload], { session })
+      : await Group.create(createPayload);
+    const createdGroup = Array.isArray(createdResult)
+      ? createdResult[0]
+      : createdResult;
+
+    const memberDocs = (createdGroup.members || []).map((member) => {
+      const email = normalizeEmail(member.email);
+      return {
+        groupId: createdGroup._id,
+        userId: member.userId || (email === creatorEmail ? req.user._id : null),
+        legacyMemberId: String(member._id),
+        name: member.name,
+        email,
+        role: email === creatorEmail ? 'creator' : 'member',
+      };
+    });
+
+    const creatorPresent = memberDocs.some((doc) => doc.email === creatorEmail);
+    if (!creatorPresent && creatorEmail) {
+      memberDocs.push({
+        groupId: createdGroup._id,
+        userId: req.user._id,
+        legacyMemberId: null,
+        name: req.user.fullName || creatorEmail,
+        email: creatorEmail,
+        role: 'creator',
+      });
+    }
+
+    try {
+      await GroupMember.insertMany(memberDocs, withSession(session));
+    } catch (syncError) {
+      if (!session && typeof createdGroup.deleteOne === 'function') {
+        await createdGroup.deleteOne();
+      }
+      throw syncError;
+    }
+
+    return createdGroup;
   });
 
   res.status(201).json({
@@ -161,12 +211,47 @@ export async function addGroupMember(req, res) {
     throw new AppError('This email is already a member of the group.', 409);
   }
 
-  group.members.push({
+  const isCreatorEmail = memberEmail === normalizeEmail(req.user.email);
+  const newMemberSubdoc = {
     name: memberName,
     email: memberEmail,
-    userId: memberEmail === normalizeEmail(req.user.email) ? req.user._id : null,
+    userId: isCreatorEmail ? req.user._id : null,
+  };
+
+  await runWithOptionalTransaction(async (session) => {
+    group.members.push(newMemberSubdoc);
+    await group.save(withSession(session));
+
+    const addedMember = group.members[group.members.length - 1];
+    const isGroupCreator =
+      isCreatorEmail && String(group.createdBy) === String(req.user._id);
+
+    try {
+      await GroupMember.updateOne(
+        { groupId: group._id, email: memberEmail },
+        {
+          $set: {
+            name: memberName,
+            legacyMemberId: addedMember?._id ? String(addedMember._id) : null,
+            ...(isCreatorEmail ? { userId: req.user._id } : {}),
+          },
+          $setOnInsert: {
+            groupId: group._id,
+            email: memberEmail,
+            userId: isCreatorEmail ? req.user._id : null,
+            role: isGroupCreator ? 'creator' : 'member',
+          },
+        },
+        withSession(session, { upsert: true })
+      );
+    } catch (syncError) {
+      if (!session && addedMember && typeof addedMember.deleteOne === 'function') {
+        addedMember.deleteOne();
+        await group.save();
+      }
+      throw syncError;
+    }
   });
-  await group.save();
 
   const { groupNetPaise } = await computeUserBalances(req.user);
 
@@ -197,8 +282,32 @@ export async function removeGroupMember(req, res) {
     );
   }
 
-  target.deleteOne();
-  await group.save();
+  const targetEmail = normalizeEmail(target.email);
+  const removedSnapshot = {
+    _id: target._id,
+    name: target.name,
+    email: target.email,
+    userId: target.userId || null,
+  };
+
+  await runWithOptionalTransaction(async (session) => {
+    target.deleteOne();
+    await group.save(withSession(session));
+
+    try {
+      // Historical Split records are intentionally preserved when a member leaves.
+      await GroupMember.deleteOne(
+        { groupId: group._id, email: targetEmail },
+        withSession(session)
+      );
+    } catch (syncError) {
+      if (!session) {
+        group.members.push(removedSnapshot);
+        await group.save();
+      }
+      throw syncError;
+    }
+  });
 
   const { groupNetPaise } = await computeUserBalances(req.user);
 

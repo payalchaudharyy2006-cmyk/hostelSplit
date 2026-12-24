@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { EMAIL_REGEX } from '../utils/money.js';
 
 const splitSchema = new mongoose.Schema(
   {
@@ -16,11 +17,19 @@ const splitSchema = new mongoose.Schema(
       required: true,
       lowercase: true,
       trim: true,
+      validate: {
+        validator: (value) => EMAIL_REGEX.test(value),
+        message: 'Split email must be a valid email address.',
+      },
     },
     amountPaise: {
       type: Number,
       required: true,
       min: 0,
+      validate: {
+        validator: Number.isInteger,
+        message: 'amountPaise must be an integer.',
+      },
     },
     amount: {
       type: Number,
@@ -44,6 +53,10 @@ const expenseSchema = new mongoose.Schema(
       type: Number,
       required: true,
       min: [1, 'Amount must be greater than zero.'],
+      validate: {
+        validator: Number.isInteger,
+        message: 'amountPaise must be an integer.',
+      },
     },
     amount: {
       type: Number,
@@ -64,7 +77,16 @@ const expenseSchema = new mongoose.Schema(
     paidBy: {
       memberId: { type: String, required: true },
       name: { type: String, required: true, trim: true },
-      email: { type: String, required: true, lowercase: true, trim: true },
+      email: {
+        type: String,
+        required: true,
+        lowercase: true,
+        trim: true,
+        validate: {
+          validator: (value) => EMAIL_REGEX.test(value),
+          message: 'Payer email must be a valid email address.',
+        },
+      },
     },
     date: {
       type: Date,
@@ -90,8 +112,11 @@ const expenseSchema = new mongoose.Schema(
     },
   },
   {
+    collection: 'expenses',
     timestamps: true,
   }
 );
+
+expenseSchema.index({ groupId: 1, date: -1, createdAt: -1 });
 
 export const Expense = mongoose.model('Expense', expenseSchema);
