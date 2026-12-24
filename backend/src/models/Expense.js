@@ -36,6 +36,12 @@ const splitSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    percentage: {
+      type: Number,
+      min: [0, 'Percentage must be non-negative.'],
+      max: [100, 'Percentage cannot exceed 100.'],
+      default: null,
+    },
   },
   { _id: false }
 );
@@ -94,7 +100,7 @@ const expenseSchema = new mongoose.Schema(
     },
     splitType: {
       type: String,
-      enum: ['equal', 'custom'],
+      enum: ['equal', 'custom', 'percentage'],
       default: 'equal',
     },
     splits: {

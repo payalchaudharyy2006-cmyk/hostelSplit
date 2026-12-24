@@ -1,7 +1,12 @@
+import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { EMAIL_REGEX } from '../utils/money.js';
 
 export const GROUP_CATEGORIES = ['Hostel', 'Trip', 'Roommates', 'Other'];
+
+export function generateInviteCode() {
+  return crypto.randomBytes(4).toString('hex').toUpperCase();
+}
 
 const groupMemberSchema = new mongoose.Schema(
   {
@@ -56,6 +61,13 @@ const groupSchema = new mongoose.Schema(
       trim: true,
       maxlength: 4,
     },
+    inviteCode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      minlength: 6,
+      maxlength: 16,
+    },
     members: {
       type: [groupMemberSchema],
       validate: {
@@ -78,5 +90,6 @@ const groupSchema = new mongoose.Schema(
 
 groupSchema.index({ createdBy: 1, createdAt: -1 });
 groupSchema.index({ 'members.email': 1 });
+groupSchema.index({ inviteCode: 1 }, { unique: true, sparse: true });
 
 export const Group = mongoose.model('Group', groupSchema);

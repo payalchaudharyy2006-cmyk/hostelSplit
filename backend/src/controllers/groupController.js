@@ -1,4 +1,8 @@
-import { Group, GROUP_CATEGORIES } from '../models/Group.js';
+import {
+  generateInviteCode,
+  Group,
+  GROUP_CATEGORIES,
+} from '../models/Group.js';
 import { GroupMember } from '../models/GroupMember.js';
 import { computeUserBalances } from '../services/balanceService.js';
 import { AppError } from '../utils/AppError.js';
@@ -28,6 +32,7 @@ function serializeGroup(group, netBalancePaise = 0) {
     id: String(group._id),
     name: group.name,
     initials: group.initials || getInitials(group.name),
+    inviteCode: group.inviteCode || null,
     category: group.category,
     description: group.description || '',
     members: (group.members || []).map((member) => ({
@@ -102,14 +107,16 @@ export async function createGroup(req, res) {
     safeCategory = category;
   }
 
-  if (!Array.isArray(members) || members.length === 0) {
-    throw new AppError('Please add at least one member to the group.', 400);
+  const creatorEmail = normalizeEmail(req.user.email);
+  const incomingMembers = members === undefined ? [] : members;
+  if (!Array.isArray(incomingMembers)) {
+    throw new AppError('Members must be an array.', 400);
   }
 
   const seenEmails = new Set();
   const cleanMembers = [];
 
-  for (const item of members) {
+  for (const item of incomingMembers) {
     const memberName = typeof item?.name === 'string' ? item.name.trim() : '';
     const memberEmail = normalizeEmail(item?.email);
 
@@ -129,17 +136,31 @@ export async function createGroup(req, res) {
     cleanMembers.push({
       name: memberName,
       email: memberEmail,
-      userId: memberEmail === normalizeEmail(req.user.email) ? req.user._id : null,
+      userId: memberEmail === creatorEmail ? req.user._id : null,
     });
   }
 
-  const creatorEmail = normalizeEmail(req.user.email);
+  // Always include the creator automatically in Group.members[]
+  if (creatorEmail && !seenEmails.has(creatorEmail)) {
+    seenEmails.add(creatorEmail);
+    cleanMembers.unshift({
+      name: req.user.fullName?.trim() || creatorEmail,
+      email: creatorEmail,
+      userId: req.user._id,
+    });
+  }
+
+  if (cleanMembers.length === 0) {
+    throw new AppError('Please add at least one member to the group.', 400);
+  }
+
   const group = await runWithOptionalTransaction(async (session) => {
     const createPayload = {
       name: trimmedName,
       description: typeof description === 'string' ? description.trim() : '',
       category: safeCategory,
       initials: getInitials(trimmedName),
+      inviteCode: generateInviteCode(),
       members: cleanMembers,
       createdBy: req.user._id,
     };
@@ -162,18 +183,6 @@ export async function createGroup(req, res) {
         role: email === creatorEmail ? 'creator' : 'member',
       };
     });
-
-    const creatorPresent = memberDocs.some((doc) => doc.email === creatorEmail);
-    if (!creatorPresent && creatorEmail) {
-      memberDocs.push({
-        groupId: createdGroup._id,
-        userId: req.user._id,
-        legacyMemberId: null,
-        name: req.user.fullName || creatorEmail,
-        email: creatorEmail,
-        role: 'creator',
-      });
-    }
 
     try {
       await GroupMember.insertMany(memberDocs, withSession(session));
@@ -303,6 +312,75 @@ export async function removeGroupMember(req, res) {
     } catch (syncError) {
       if (!session) {
         group.members.push(removedSnapshot);
+        await group.save();
+      }
+      throw syncError;
+    }
+  });
+
+  const { groupNetPaise } = await computeUserBalances(req.user);
+
+  res.status(200).json({
+    status: 'success',
+    group: serializeGroup(group, groupNetPaise.get(String(group._id)) || 0),
+  });
+}
+
+export async function joinGroupByInviteCode(req, res) {
+  const rawCode = req.body?.inviteCode;
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+
+  if (code.length < 6 || !/^[A-Z0-9]+$/.test(code)) {
+    throw new AppError('Please provide a valid invite code.', 400);
+  }
+
+  const group = await Group.findOne({ inviteCode: code });
+  if (!group) {
+    throw new AppError('No group found with that invite code.', 404);
+  }
+
+  const userEmail = normalizeEmail(req.user.email);
+  const alreadyMember =
+    String(group.createdBy) === String(req.user._id) ||
+    (group.members || []).some(
+      (member) => normalizeEmail(member.email) === userEmail
+    );
+
+  if (alreadyMember) {
+    throw new AppError('You are already a member of this group.', 409);
+  }
+
+  const newMemberSubdoc = {
+    name: req.user.fullName?.trim() || userEmail,
+    email: userEmail,
+    userId: req.user._id,
+  };
+
+  await runWithOptionalTransaction(async (session) => {
+    group.members.push(newMemberSubdoc);
+    await group.save(withSession(session));
+
+    const addedMember = group.members[group.members.length - 1];
+    try {
+      await GroupMember.updateOne(
+        { groupId: group._id, email: userEmail },
+        {
+          $set: {
+            name: newMemberSubdoc.name,
+            legacyMemberId: addedMember?._id ? String(addedMember._id) : null,
+            userId: req.user._id,
+          },
+          $setOnInsert: {
+            groupId: group._id,
+            email: userEmail,
+            role: 'member',
+          },
+        },
+        withSession(session, { upsert: true })
+      );
+    } catch (syncError) {
+      if (!session && addedMember && typeof addedMember.deleteOne === 'function') {
+        addedMember.deleteOne();
         await group.save();
       }
       throw syncError;

@@ -108,7 +108,8 @@ export function CreateGroupPage({ onCreateGroup, onCancel }) {
   const handleSubmit = async (event) => {
     event.preventDefault();
 
-    const validationErrors = validateCreateGroupForm(values, members);
+    const nameError = validateGroupName(values.name);
+    const validationErrors = { name: nameError, members: '' };
     setFormErrors(validationErrors);
     setNameTouched(true);
 
@@ -346,9 +347,9 @@ export function CreateGroupPage({ onCreateGroup, onCancel }) {
                   formErrors.members ? 'members-empty--error' : ''
                 }`}
               >
-                <p className="members-empty__title">No members added yet</p>
+                <p className="members-empty__title">No extra members added yet</p>
                 <p className="members-empty__text">
-                  Add at least one member above to enable group creation.
+                  You are automatically included as the group creator. Add roommates now or share the invite code later.
                 </p>
               </div>
             )}
@@ -413,7 +414,7 @@ export function CreateGroupPage({ onCreateGroup, onCancel }) {
           <div className="group-preview__meta">
             <span>Members</span>
             <span className="group-preview__members-strong">
-              {members.length} added
+              {members.length + 1} (incl. you)
             </span>
           </div>
 

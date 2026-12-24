@@ -34,9 +34,71 @@ export function calculateEqualShares(totalPaise, members) {
   return members.map((member, index) => {
     const sharePaise = basePaise + (index < remainder ? 1 : 0);
     return {
-      memberId: String(member._id || member.id),
+      memberId: String(member._id || member.id || member.memberId),
       name: member.name,
       email: member.email.toLowerCase(),
+      amountPaise: sharePaise,
+      amount: fromPaise(sharePaise),
+    };
+  });
+}
+
+export const PERCENT_SCALE = 10000;
+export const PERCENT_TOTAL_SCALED = 100 * PERCENT_SCALE;
+
+export function toScaledPercentage(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return NaN;
+  return Math.round(num * PERCENT_SCALE);
+}
+
+/**
+ * Splits integer paise according to each entry's percentage using the
+ * largest-remainder method so shares are fair and sum exactly to totalPaise.
+ */
+export function calculatePercentageShares(totalPaise, entries) {
+  if (!entries.length) return [];
+  const safeTotal = Math.max(0, Math.round(totalPaise));
+
+  const computed = entries.map((entry, index) => {
+    const pct = Number(entry.percentage);
+    const scaledPct = Math.round(pct * PERCENT_SCALE);
+    const exactNumerator = safeTotal * scaledPct;
+    const basePaise = Math.floor(exactNumerator / PERCENT_TOTAL_SCALED);
+    const remainderNumerator = exactNumerator - basePaise * PERCENT_TOTAL_SCALED;
+
+    return {
+      index,
+      entry,
+      pct: Number((scaledPct / PERCENT_SCALE).toFixed(4)),
+      basePaise,
+      remainderNumerator,
+    };
+  });
+
+  const allocated = computed.reduce((sum, item) => sum + item.basePaise, 0);
+  let remaining = safeTotal - allocated;
+
+  const byRemainder = [...computed].sort((a, b) => {
+    if (b.remainderNumerator !== a.remainderNumerator) {
+      return b.remainderNumerator - a.remainderNumerator;
+    }
+    return a.index - b.index;
+  });
+
+  const bonus = new Set();
+  for (let i = 0; i < remaining && i < byRemainder.length; i++) {
+    bonus.add(byRemainder[i].index);
+  }
+
+  return computed.map((item) => {
+    const sharePaise = item.basePaise + (bonus.has(item.index) ? 1 : 0);
+    const member = item.entry.member || item.entry;
+    return {
+      memberId: String(member._id || member.id || member.memberId),
+      name: member.name,
+      email: member.email.toLowerCase(),
+      percentage: item.pct,
       amountPaise: sharePaise,
       amount: fromPaise(sharePaise),
     };

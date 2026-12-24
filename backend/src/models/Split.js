@@ -61,6 +61,12 @@ const splitSchema = new mongoose.Schema(
       required: [true, 'Split amount is required.'],
       min: [0, 'Split amount must be non-negative.'],
     },
+    percentage: {
+      type: Number,
+      min: [0, 'Percentage must be non-negative.'],
+      max: [100, 'Percentage cannot exceed 100.'],
+      default: null,
+    },
   },
   {
     collection: 'splits',

@@ -9,6 +9,7 @@ import { AddExpensePage } from './pages/AddExpensePage.jsx';
 import { BalancesPage } from './pages/BalancesPage.jsx';
 import { CreateGroupPage } from './pages/CreateGroupPage.jsx';
 import { DashboardPage } from './pages/DashboardPage.jsx';
+import { ExpensesPage } from './pages/ExpensesPage.jsx';
 import { LoginPage } from './pages/LoginPage.jsx';
 import { SettlementsPage } from './pages/SettlementsPage.jsx';
 import { SignupPage } from './pages/SignupPage.jsx';
@@ -68,6 +69,12 @@ function App() {
   });
   const [groups, setGroups] = useState([]);
   const [expenses, setExpenses] = useState([]);
+  const [expenseFilters, setExpenseFilters] = useState({
+    groupId: '',
+    startDate: '',
+    endDate: '',
+  });
+  const [editingExpense, setEditingExpense] = useState(null);
   const [balancesData, setBalancesData] = useState({
     summary: null,
     balances: [],
@@ -87,6 +94,12 @@ function App() {
   const [memberModalError, setMemberModalError] = useState('');
   const [memberSubmitting, setMemberSubmitting] = useState(false);
 
+  // Join Group modal state on My Groups page
+  const [joinModalOpen, setJoinModalOpen] = useState(false);
+  const [inviteCodeInput, setInviteCodeInput] = useState('');
+  const [joinModalError, setJoinModalError] = useState('');
+  const [joinSubmitting, setJoinSubmitting] = useState(false);
+
   const navigate = useCallback((nextView) => {
     setView(nextView);
     window.location.hash = ROUTES[nextView] || ROUTES.login;
@@ -102,6 +115,8 @@ function App() {
     });
     setGroups([]);
     setExpenses([]);
+    setExpenseFilters({ groupId: '', startDate: '', endDate: '' });
+    setEditingExpense(null);
     setBalancesData({ summary: null, balances: [] });
     setSettlementsData({ summary: null, settlements: [] });
     setErrorMap({});
@@ -240,11 +255,11 @@ function App() {
     }
   }, []);
 
-  const loadExpenses = useCallback(async () => {
+  const loadExpenses = useCallback(async (overrideFilters) => {
     setKeyState(setLoadingMap, 'expenses', true);
     setKeyState(setErrorMap, 'expenses', '');
     try {
-      const res = await api.expenses.list();
+      const res = await api.expenses.list(overrideFilters);
       setExpenses(res.expenses || []);
     } catch (err) {
       setKeyState(setErrorMap, 'expenses', err.message);
@@ -294,7 +309,8 @@ function App() {
     } else if (view === 'groups' || view === 'add-expense') {
       loadGroups();
     } else if (view === 'expenses') {
-      loadExpenses();
+      loadExpenses(expenseFilters);
+      loadGroups();
     } else if (view === 'balances') {
       loadBalances();
     } else if (view === 'settlements') {
@@ -358,6 +374,58 @@ function App() {
     setMemberModalError('');
   };
 
+  const handleOpenJoinGroup = () => {
+    setJoinModalOpen(true);
+    setInviteCodeInput('');
+    setJoinModalError('');
+  };
+
+  const handleJoinGroupSubmit = async (event) => {
+    event.preventDefault();
+    setJoinModalError('');
+    const code = inviteCodeInput.trim().toUpperCase();
+    if (code.length < 6) {
+      setJoinModalError('Please enter a valid invite code (at least 6 characters).');
+      return;
+    }
+
+    setJoinSubmitting(true);
+    try {
+      const res = await api.groups.join(code);
+      setJoinModalOpen(false);
+      setStatusBanner({
+        variant: 'success',
+        title: `Joined "${res.group.name}"`,
+        message: `You are now a member of ${res.group.name} (${res.group.membersCount} ${
+          res.group.membersCount === 1 ? 'member' : 'members'
+        }).`,
+      });
+      loadGroups();
+    } catch (err) {
+      setJoinModalError(err.message || 'Could not join group with that invite code.');
+    } finally {
+      setJoinSubmitting(false);
+    }
+  };
+
+  const handleCopyInviteCode = async (code) => {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setStatusBanner({
+        variant: 'info',
+        title: 'Invite code copied',
+        message: `Share "${code}" with roommates so they can join this group.`,
+      });
+    } catch {
+      setStatusBanner({
+        variant: 'info',
+        title: `Invite code: ${code}`,
+        message: 'Copy this code and share it with your roommates.',
+      });
+    }
+  };
+
   const handleAddMemberSubmit = async (event) => {
     event.preventDefault();
     if (!memberModalGroup) return;
@@ -392,18 +460,68 @@ function App() {
     }
   };
 
-  const handleSaveExpense = async (payload) => {
+  const handleExpenseFilterChange = (patch) => {
+    const next = { ...expenseFilters, ...patch };
+    setExpenseFilters(next);
+    loadExpenses(next);
+  };
+
+  const handleClearExpenseFilters = () => {
+    const cleared = { groupId: '', startDate: '', endDate: '' };
+    setExpenseFilters(cleared);
+    loadExpenses(cleared);
+  };
+
+  const handleStartEditExpense = (expense) => {
+    setStatusBanner(null);
+    setEditingExpense(expense);
+    navigate('add-expense');
+  };
+
+  const handleSaveExpense = async (payload, expenseBeingEdited) => {
+    if (expenseBeingEdited) {
+      const res = await api.expenses.update(expenseBeingEdited.id, payload);
+      const updated = res.expense;
+      const splitName =
+        updated.splitType === 'equal'
+          ? 'Equal Split'
+          : updated.splitType === 'percentage'
+            ? 'Percentage Split'
+            : 'Exact Amount';
+      setEditingExpense(null);
+      setStatusBanner({
+        variant: 'success',
+        title: `Expense "${updated.title}" updated`,
+        message: `${updated.amount} saved in ${updated.groupName} (${splitName}). Balances recalculated.`,
+      });
+      navigate('expenses');
+      await Promise.all([
+        loadExpenses(expenseFilters),
+        loadBalances(),
+        loadDashboard(),
+      ]);
+      return;
+    }
+
     const res = await api.expenses.create(payload);
     const created = res.expense;
+    const splitName =
+      created.splitType === 'equal'
+        ? 'Equal Split'
+        : created.splitType === 'percentage'
+          ? 'Percentage Split'
+          : 'Exact Amount';
     setStatusBanner({
       variant: 'success',
       title: `Expense "${created.title}" saved`,
-      message: `${created.amount} added to ${created.groupName} (${
-        created.splitType === 'equal' ? 'Split Equally' : 'Custom Split'
-      }).`,
+      message: `${created.amount} added to ${created.groupName} (${splitName}).`,
     });
     navigate('expenses');
-    loadExpenses();
+    await Promise.all([
+      loadExpenses(expenseFilters),
+      loadBalances(),
+      loadDashboard(),
+    ]);
   };
 
   const handleCreateSettlement = async (payload) => {
@@ -470,6 +588,7 @@ function App() {
             }}
             onAddExpense={() => {
               setStatusBanner(null);
+              setEditingExpense(null);
               navigate('add-expense');
             }}
             statusBanner={statusBanner}
@@ -486,10 +605,14 @@ function App() {
 
         {view === 'add-expense' && (
           <AddExpensePage
+            key={editingExpense ? `edit-${editingExpense.id}` : 'new-expense'}
             groups={groups}
-            currentUser={currentUser}
+            editingExpense={editingExpense}
             onSaveExpense={handleSaveExpense}
-            onCancel={() => navigate('expenses')}
+            onCancel={() => {
+              setEditingExpense(null);
+              navigate('expenses');
+            }}
           />
         )}
 
@@ -505,17 +628,26 @@ function App() {
                   {groups.length === 1 ? 'group' : 'groups'}.
                 </p>
               </div>
-              <Button
-                variant="primary"
-                size="md"
-                onClick={() => {
-                  setStatusBanner(null);
-                  navigate('create-group');
-                }}
-              >
-                <PlusIcon size={16} />
-                <span>Create Group</span>
-              </Button>
+              <div className="quick-actions">
+                <Button
+                  variant="secondary"
+                  size="md"
+                  onClick={handleOpenJoinGroup}
+                >
+                  <span>Join Group</span>
+                </Button>
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={() => {
+                    setStatusBanner(null);
+                    navigate('create-group');
+                  }}
+                >
+                  <PlusIcon size={16} />
+                  <span>Create Group</span>
+                </Button>
+              </div>
             </section>
 
             {errorMap.groups && (
@@ -592,6 +724,34 @@ function App() {
                     <p className="group-overview-card__desc">
                       {group.description || 'Shared expenses group in HostelSplit.'}
                     </p>
+
+                    {Array.isArray(group.members) && group.members.length > 0 && (
+                      <div className="group-member-chips" aria-label="Group members">
+                        {group.members.map((member) => (
+                          <span key={member.id || member.email} className="group-member-chip">
+                            {member.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {group.inviteCode && (
+                      <div className="group-invite-row">
+                        <span>
+                          Invite:{' '}
+                          <span className="group-invite-row__code">
+                            {group.inviteCode}
+                          </span>
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleCopyInviteCode(group.inviteCode)}
+                        >
+                          Copy
+                        </Button>
+                      </div>
+                    )}
 
                     <div className="group-overview-card__footer">
                       <span className="group-card__members">
@@ -706,116 +866,109 @@ function App() {
                 </div>
               </div>
             )}
+
+            {joinModalOpen && (
+              <div
+                className="hs-modal-backdrop"
+                onClick={() => !joinSubmitting && setJoinModalOpen(false)}
+                role="presentation"
+              >
+                <div
+                  className="hs-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="join-group-modal-title"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="hs-modal__header">
+                    <div>
+                      <h2 id="join-group-modal-title" className="hs-modal__title">
+                        Join a Group
+                      </h2>
+                      <p className="hs-modal__subtitle">
+                        Enter the invite code shared by your group creator
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="hs-modal__close"
+                      onClick={() => setJoinModalOpen(false)}
+                      aria-label="Close join group dialog"
+                    >
+                      <XIcon size={18} />
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleJoinGroupSubmit} noValidate>
+                    <div className="hs-modal__body">
+                      {joinModalError && (
+                        <Alert variant="error" title="Could not join group">
+                          {joinModalError}
+                        </Alert>
+                      )}
+                      <div className="hs-field">
+                        <label className="hs-label" htmlFor="join-invite-code">
+                          Invite Code
+                        </label>
+                        <input
+                          id="join-invite-code"
+                          type="text"
+                          className="hs-input"
+                          placeholder="e.g., A1B2C3D4"
+                          value={inviteCodeInput}
+                          onChange={(e) =>
+                            setInviteCodeInput(e.target.value.toUpperCase())
+                          }
+                          autoComplete="off"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="hs-modal__footer">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="md"
+                        onClick={() => setJoinModalOpen(false)}
+                        disabled={joinSubmitting}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        size="md"
+                        disabled={joinSubmitting}
+                      >
+                        {joinSubmitting ? 'Joining...' : 'Join Group'}
+                      </Button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
           </>
         )}
 
         {view === 'expenses' && (
-          <>
-            <section className="dash-header" aria-labelledby="expenses-title">
-              <div>
-                <h1 id="expenses-title" className="dash-header__title">
-                  Expenses
-                </h1>
-                <p className="dash-header__subtitle">
-                  {expenses.length} recorded expense{' '}
-                  {expenses.length === 1 ? 'entry' : 'entries'} across your hostel groups.
-                </p>
-              </div>
-              <Button
-                variant="primary"
-                size="md"
-                onClick={() => {
-                  setStatusBanner(null);
-                  navigate('add-expense');
-                }}
-              >
-                <PlusIcon size={16} />
-                <span>Add Expense</span>
-              </Button>
-            </section>
-
-            {errorMap.expenses && (
-              <Alert variant="error" title="Could not load expenses">
-                <span className="dash-notice">
-                  <span>{errorMap.expenses}</span>
-                  <Button variant="secondary" size="sm" onClick={loadExpenses}>
-                    Retry
-                  </Button>
-                </span>
-              </Alert>
-            )}
-
-            {statusBanner && (
-              <Alert variant={statusBanner.variant} title={statusBanner.title}>
-                <span className="dash-notice">
-                  <span>{statusBanner.message}</span>
-                  <button
-                    type="button"
-                    className="dash-notice__close"
-                    onClick={() => setStatusBanner(null)}
-                    aria-label="Dismiss notice"
-                  >
-                    <XIcon size={16} />
-                  </button>
-                </span>
-              </Alert>
-            )}
-
-            <section className="dash-panel" aria-label="Expense history">
-              {loadingMap.expenses ? (
-                <div className="balances-empty">
-                  <p className="balances-empty__title">Loading expenses...</p>
-                  <p className="balances-empty__text">
-                    Fetching recorded expenses from the server.
-                  </p>
-                </div>
-              ) : expenses.length === 0 ? (
-                <div className="balances-empty">
-                  <p className="balances-empty__title">No expenses yet</p>
-                  <p className="balances-empty__text">
-                    Click &ldquo;Add Expense&rdquo; to log your first shared hostel bill.
-                  </p>
-                </div>
-              ) : (
-                <div className="activity-table-wrap">
-                  <table className="activity-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Expense</th>
-                        <th scope="col">Group</th>
-                        <th scope="col">Date</th>
-                        <th scope="col">Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {expenses.map((item) => (
-                        <tr key={item.id}>
-                          <td>
-                            <p className="activity-title">{item.title}</p>
-                            <p className="activity-meta">{item.paidBy}</p>
-                          </td>
-                          <td>
-                            <span className="activity-group-badge">
-                              {item.groupName}
-                            </span>
-                          </td>
-                          <td className="activity-date">{item.date}</td>
-                          <td>
-                            <span className="activity-amount">{item.amount}</span>
-                            <span
-                              className={`activity-amount-meta activity-amount-meta--${item.shareTone}`}
-                            >
-                              {item.shareLabel}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-          </>
+          <ExpensesPage
+            expenses={expenses}
+            groups={groups}
+            filters={expenseFilters}
+            loading={Boolean(loadingMap.expenses)}
+            error={errorMap.expenses || ''}
+            statusBanner={statusBanner}
+            onDismissBanner={() => setStatusBanner(null)}
+            onFilterChange={handleExpenseFilterChange}
+            onClearFilters={handleClearExpenseFilters}
+            onRetry={() => loadExpenses(expenseFilters)}
+            onAddExpense={() => {
+              setStatusBanner(null);
+              setEditingExpense(null);
+              navigate('add-expense');
+            }}
+            onEditExpense={handleStartEditExpense}
+          />
         )}
 
         {view === 'balances' && (

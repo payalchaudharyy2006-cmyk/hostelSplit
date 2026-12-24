@@ -24,5 +24,5 @@ export function signToken(userId) {
 }
 
 export function verifyToken(token) {
-  return jwt.verify(token, getJwtSecret());
+  return jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
 }

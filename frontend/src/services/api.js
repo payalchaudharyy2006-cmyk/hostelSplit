@@ -107,6 +107,11 @@ export const api = {
     get: (id) => apiRequest(`/groups/${encodeURIComponent(id)}`),
     create: (data) =>
       apiRequest('/groups', { method: 'POST', body: JSON.stringify(data) }),
+    join: (inviteCode) =>
+      apiRequest('/groups/join', {
+        method: 'POST',
+        body: JSON.stringify({ inviteCode }),
+      }),
     addMember: (groupId, member) =>
       apiRequest(`/groups/${encodeURIComponent(groupId)}/members`, {
         method: 'POST',
@@ -122,15 +127,27 @@ export const api = {
   },
 
   expenses: {
-    list: (groupId) =>
-      apiRequest(
-        groupId
-          ? `/expenses?groupId=${encodeURIComponent(groupId)}`
-          : '/expenses'
-      ),
+    list: (filters) => {
+      if (typeof filters === 'string') {
+        return apiRequest(
+          filters ? `/expenses?groupId=${encodeURIComponent(filters)}` : '/expenses'
+        );
+      }
+      const params = new URLSearchParams();
+      if (filters?.groupId) params.set('groupId', filters.groupId);
+      if (filters?.startDate) params.set('startDate', filters.startDate);
+      if (filters?.endDate) params.set('endDate', filters.endDate);
+      const query = params.toString();
+      return apiRequest(query ? `/expenses?${query}` : '/expenses');
+    },
     get: (id) => apiRequest(`/expenses/${encodeURIComponent(id)}`),
     create: (data) =>
       apiRequest('/expenses', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id, data) =>
+      apiRequest(`/expenses/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }),
     remove: (id) =>
       apiRequest(`/expenses/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },

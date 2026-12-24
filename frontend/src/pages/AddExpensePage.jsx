@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Alert } from '../components/Alert.jsx';
 import { Button } from '../components/Button.jsx';
 import { TextInput } from '../components/TextInput.jsx';
@@ -9,7 +9,11 @@ import {
   getInitials,
 } from '../utils/formatters.js';
 import {
+  PERCENT_SCALE,
+  PERCENT_TOTAL_SCALED,
+  calculateEqualPercentages,
   calculateEqualShares,
+  calculatePercentageShares,
   hasErrors,
   toPaise,
   validateExpenseForm,
@@ -23,33 +27,161 @@ function getTodayIsoDate() {
   return `${y}-${m}-${d}`;
 }
 
+function buildInitialMemberPool(group, editingExpense) {
+  const pool = [];
+  const seenEmails = new Set();
+
+  for (const member of group?.members || []) {
+    const email = (member.email || '').trim().toLowerCase();
+    pool.push({ ...member, email, isFormer: false });
+    seenEmails.add(email);
+  }
+
+  if (editingExpense) {
+    const historical = [
+      editingExpense.paidByDetails,
+      ...(editingExpense.splits || []),
+    ].filter(Boolean);
+
+    for (const item of historical) {
+      const email = (item.email || '').trim().toLowerCase();
+      if (!email || seenEmails.has(email)) continue;
+      pool.push({
+        id: String(item.memberId),
+        name: item.name,
+        email,
+        isFormer: true,
+      });
+      seenEmails.add(email);
+    }
+  }
+
+  return pool;
+}
+
+function getInitialFormState(editingExpense, groups) {
+  if (!editingExpense) {
+    return {
+      values: {
+        description: '',
+        amount: '',
+        groupId: '',
+        paidBy: '',
+        date: getTodayIsoDate(),
+        splitType: 'equal',
+      },
+      selectedMemberIds: [],
+      customShares: {},
+      percentages: {},
+    };
+  }
+
+  const group = groups.find((g) => g.id === editingExpense.groupId);
+  const memberPool = buildInitialMemberPool(group, editingExpense);
+  const byEmail = new Map(memberPool.map((m) => [m.email, m]));
+
+  const payerEmail = (editingExpense.paidByDetails?.email || '').trim().toLowerCase();
+  const resolvedPayer = byEmail.get(payerEmail);
+
+  const selectedMemberIds = [];
+  const customShares = {};
+  const percentages = {};
+
+  for (const split of editingExpense.splits || []) {
+    const email = (split.email || '').trim().toLowerCase();
+    const member = byEmail.get(email);
+    const id = member ? member.id : String(split.memberId);
+    selectedMemberIds.push(id);
+    customShares[id] = Number(split.amount || 0).toFixed(2);
+    if (typeof split.percentage === 'number' && Number.isFinite(split.percentage)) {
+      percentages[id] = String(split.percentage);
+    }
+  }
+
+  return {
+    values: {
+      description: editingExpense.description || editingExpense.title || '',
+      amount: String(editingExpense.rawAmount ?? ''),
+      groupId: editingExpense.groupId || '',
+      paidBy: resolvedPayer?.id || editingExpense.paidByDetails?.memberId || '',
+      date: editingExpense.isoDate || getTodayIsoDate(),
+      splitType: editingExpense.splitType || 'equal',
+    },
+    selectedMemberIds,
+    customShares,
+    percentages,
+  };
+}
+
 export function AddExpensePage({
   groups,
-  currentUser,
+  editingExpense = null,
   onSaveExpense,
   onCancel,
 }) {
-  const [values, setValues] = useState({
-    description: '',
-    amount: '',
-    groupId: '',
-    paidBy: '',
-    date: getTodayIsoDate(),
-    splitType: 'equal',
-  });
-  const [customShares, setCustomShares] = useState({});
+  const isEditing = Boolean(editingExpense);
+  const initialState = useMemo(
+    () => getInitialFormState(editingExpense, groups),
+    [editingExpense, groups]
+  );
+
+  const [values, setValues] = useState(initialState.values);
+  const [selectedMemberIds, setSelectedMemberIds] = useState(
+    initialState.selectedMemberIds
+  );
+  const [customShares, setCustomShares] = useState(initialState.customShares);
+  const [percentages, setPercentages] = useState(initialState.percentages);
   const [errors, setErrors] = useState({});
   const [submitBanner, setSubmitBanner] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   const selectedGroup = groups.find((group) => group.id === values.groupId);
-  const members = selectedGroup?.members || [];
+  const members = useMemo(
+    () => buildInitialMemberPool(selectedGroup, isEditing ? editingExpense : null),
+    [selectedGroup, isEditing, editingExpense]
+  );
   const selectedPayer = members.find((member) => member.id === values.paidBy);
+  const selectedSet = new Set(selectedMemberIds);
+  const participatingMembers = members.filter((member) =>
+    selectedSet.has(member.id)
+  );
 
   const totalPaise = toPaise(values.amount);
-  const equalShares = calculateEqualShares(values.amount, members);
+  const hasValidAmount =
+    Number(values.amount) > 0 &&
+    Number.isFinite(Number(values.amount)) &&
+    totalPaise > 0;
 
-  const customAllocatedPaise = members.reduce((sum, member) => {
+  const equalShares = calculateEqualShares(values.amount, participatingMembers);
+  const equalShareMap = new Map(
+    equalShares.map((entry) => [entry.member.id, entry])
+  );
+
+  const percentageEntries = participatingMembers.map((member) => ({
+    member,
+    percentage: percentages[member.id],
+  }));
+  const percentageShares = calculatePercentageShares(
+    values.amount,
+    percentageEntries
+  );
+  const percentageShareMap = new Map(
+    percentageShares.map((entry) => [entry.member.id, entry])
+  );
+
+  const percentageScaledTotal = participatingMembers.reduce((sum, member) => {
+    const raw = percentages[member.id];
+    const num = Number(raw);
+    if (raw === '' || raw === undefined || !Number.isFinite(num) || num < 0) {
+      return sum;
+    }
+    return sum + Math.round(num * PERCENT_SCALE);
+  }, 0);
+  const pctDiffScaled = PERCENT_TOTAL_SCALED - percentageScaledTotal;
+  const pctMatched =
+    participatingMembers.length > 0 && pctDiffScaled === 0;
+
+  const customAllocatedPaise = participatingMembers.reduce((sum, member) => {
     const raw = customShares[member.id];
     const num = Number(raw);
     if (raw === '' || raw === undefined || !Number.isFinite(num) || num < 0) {
@@ -57,22 +189,26 @@ export function AddExpensePage({
     }
     return sum + Math.round(num * 100);
   }, 0);
-
   const diffPaise = totalPaise - customAllocatedPaise;
-  const hasValidAmount = Number(values.amount) > 0 && Number.isFinite(Number(values.amount));
-  const customMatched = hasValidAmount && members.length > 0 && diffPaise === 0;
+  const customMatched =
+    hasValidAmount && participatingMembers.length > 0 && diffPaise === 0;
 
   const handleFieldChange = (event) => {
     const { name, value } = event.target;
     setSubmitBanner(null);
 
-    if (name === 'groupId') {
+    if (name === 'groupId' && !isEditing) {
+      const nextGroup = groups.find((group) => group.id === value);
       setValues((prev) => ({
         ...prev,
         groupId: value,
         paidBy: '',
       }));
+      setSelectedMemberIds(
+        nextGroup ? (nextGroup.members || []).map((member) => member.id) : []
+      );
       setCustomShares({});
+      setPercentages({});
       setErrors((prev) => ({
         ...prev,
         groupId: '',
@@ -106,9 +242,37 @@ export function AddExpensePage({
     }
   };
 
+  const handlePercentageChange = (memberId, value) => {
+    setPercentages((prev) => ({ ...prev, [memberId]: value }));
+    setSubmitBanner(null);
+    if (errors.split) {
+      setErrors((prev) => ({ ...prev, split: '' }));
+    }
+  };
+
+  const handleToggleMember = (memberId) => {
+    setSelectedMemberIds((prev) =>
+      prev.includes(memberId)
+        ? prev.filter((id) => id !== memberId)
+        : [...prev, memberId]
+    );
+    setSubmitBanner(null);
+    if (errors.split) {
+      setErrors((prev) => ({ ...prev, split: '' }));
+    }
+  };
+
+  const handleSelectAllMembers = () => {
+    setSelectedMemberIds(members.map((member) => member.id));
+    setSubmitBanner(null);
+    if (errors.split) {
+      setErrors((prev) => ({ ...prev, split: '' }));
+    }
+  };
+
   const handleAutoFillEqual = () => {
-    if (!hasValidAmount || members.length === 0) return;
-    const shares = calculateEqualShares(values.amount, members);
+    if (!hasValidAmount || participatingMembers.length === 0) return;
+    const shares = calculateEqualShares(values.amount, participatingMembers);
     const nextMap = {};
     shares.forEach(({ member, amount }) => {
       nextMap[member.id] = amount.toFixed(2);
@@ -118,16 +282,34 @@ export function AddExpensePage({
     setSubmitBanner(null);
   };
 
+  const handleAutoFillEqualPercentages = () => {
+    if (participatingMembers.length === 0) return;
+    const dist = calculateEqualPercentages(participatingMembers);
+    const nextMap = {};
+    dist.forEach(({ member, percentage }) => {
+      nextMap[member.id] = String(percentage);
+    });
+    setPercentages(nextMap);
+    setErrors((prev) => ({ ...prev, split: '' }));
+    setSubmitBanner(null);
+  };
+
   const handleSubmit = async (event) => {
     event.preventDefault();
 
-    const validationErrors = validateExpenseForm(values, members, customShares);
+    const validationErrors = validateExpenseForm(
+      values,
+      members,
+      customShares,
+      participatingMembers.map((member) => member.id),
+      percentages
+    );
     setErrors(validationErrors);
 
     if (hasErrors(validationErrors)) {
       setSubmitBanner({
         variant: 'error',
-        title: 'Unable to save expense yet',
+        title: isEditing ? 'Unable to update expense yet' : 'Unable to save expense yet',
         message: 'Please fix the highlighted fields below and try again.',
       });
       return;
@@ -136,29 +318,39 @@ export function AddExpensePage({
     const payload = {
       description: values.description.trim(),
       amount: Number(values.amount),
-      groupId: values.groupId,
+      ...(!isEditing ? { groupId: values.groupId } : {}),
       paidBy: values.paidBy,
       date: values.date,
       splitType: values.splitType,
-      ...(values.splitType === 'custom'
+      ...(values.splitType === 'equal'
         ? {
-            splits: members.map((member) => ({
-              memberId: member.id,
-              email: member.email,
-              amount: Number(customShares[member.id] || 0),
-            })),
+            participantIds: participatingMembers.map((member) => member.id),
           }
-        : {}),
+        : values.splitType === 'percentage'
+          ? {
+              splits: participatingMembers.map((member) => ({
+                memberId: member.id,
+                email: member.email,
+                percentage: Number(percentages[member.id] || 0),
+              })),
+            }
+          : {
+              splits: participatingMembers.map((member) => ({
+                memberId: member.id,
+                email: member.email,
+                amount: Number(customShares[member.id] || 0),
+              })),
+            }),
     };
 
     setSubmitting(true);
     setSubmitBanner(null);
     try {
-      await onSaveExpense(payload);
+      await onSaveExpense(payload, editingExpense);
     } catch (error) {
       setSubmitBanner({
         variant: 'error',
-        title: 'Could not save expense',
+        title: isEditing ? 'Could not update expense' : 'Could not save expense',
         message: error.message || 'Unable to save expense right now.',
       });
     } finally {
@@ -166,20 +358,51 @@ export function AddExpensePage({
     }
   };
 
-  let customStatusClass = 'neutral';
-  let customStatusText = 'Enter a total amount above';
-  if (hasValidAmount && members.length > 0) {
-    if (diffPaise === 0) {
-      customStatusClass = 'matched';
-      customStatusText = 'Matches total amount';
-    } else if (diffPaise > 0) {
-      customStatusClass = 'mismatch';
-      customStatusText = `₹${(diffPaise / 100).toFixed(2)} remaining`;
+  let splitStatusClass = 'neutral';
+  let splitStatusText = 'Enter amount';
+  if (participatingMembers.length === 0 && (selectedGroup || isEditing)) {
+    splitStatusClass = 'neutral';
+    splitStatusText = 'Select members';
+  } else if (values.splitType === 'equal') {
+    if (hasValidAmount) {
+      splitStatusClass = 'matched';
+      splitStatusText = 'Balanced equally';
+    }
+  } else if (values.splitType === 'percentage') {
+    if (pctDiffScaled === 0) {
+      splitStatusClass = 'matched';
+      splitStatusText = 'Totals 100%';
+    } else if (pctDiffScaled > 0) {
+      const remaining = Number((pctDiffScaled / PERCENT_SCALE).toFixed(4));
+      splitStatusClass = 'mismatch';
+      splitStatusText = `${remaining}% remaining`;
     } else {
-      customStatusClass = 'mismatch';
-      customStatusText = `₹${(Math.abs(diffPaise) / 100).toFixed(2)} over total`;
+      const over = Number((Math.abs(pctDiffScaled) / PERCENT_SCALE).toFixed(4));
+      splitStatusClass = 'mismatch';
+      splitStatusText = `${over}% over 100%`;
+    }
+  } else {
+    splitStatusText = 'Enter a total amount above';
+    if (hasValidAmount && participatingMembers.length > 0) {
+      if (diffPaise === 0) {
+        splitStatusClass = 'matched';
+        splitStatusText = 'Matches total amount';
+      } else if (diffPaise > 0) {
+        splitStatusClass = 'mismatch';
+        splitStatusText = `₹${(diffPaise / 100).toFixed(2)} remaining`;
+      } else {
+        splitStatusClass = 'mismatch';
+        splitStatusText = `₹${(Math.abs(diffPaise) / 100).toFixed(2)} over total`;
+      }
     }
   }
+
+  const splitTypeLabel =
+    values.splitType === 'equal'
+      ? 'Split Equally'
+      : values.splitType === 'percentage'
+        ? 'Percentage Split'
+        : 'Exact Amount';
 
   return (
     <>
@@ -194,10 +417,12 @@ export function AddExpensePage({
             <span>Back</span>
           </button>
           <h1 id="add-expense-title" className="dash-header__title">
-            Add Expense
+            {isEditing ? 'Edit Expense' : 'Add Expense'}
           </h1>
           <p className="dash-header__subtitle">
-            Log a shared hostel bill and split it equally or with custom shares.
+            {isEditing
+              ? 'Update details or split rules. Shares and group balances recalculate automatically.'
+              : 'Log a shared hostel bill and split equally, by exact amount, or by percentage.'}
           </p>
         </div>
       </section>
@@ -290,6 +515,7 @@ export function AddExpensePage({
                   name="groupId"
                   value={values.groupId}
                   onChange={handleFieldChange}
+                  disabled={isEditing}
                   aria-invalid={Boolean(errors.groupId)}
                   className={`hs-select ${errors.groupId ? 'hs-input--error' : ''}`}
                 >
@@ -299,6 +525,11 @@ export function AddExpensePage({
                       {group.name} ({group.members?.length ?? group.membersCount} members)
                     </option>
                   ))}
+                  {isEditing && !selectedGroup && editingExpense?.groupName && (
+                    <option value={editingExpense.groupId}>
+                      {editingExpense.groupName}
+                    </option>
+                  )}
                 </select>
                 {errors.groupId && (
                   <p className="hs-field-error" role="alert">
@@ -317,16 +548,19 @@ export function AddExpensePage({
                   name="paidBy"
                   value={values.paidBy}
                   onChange={handleFieldChange}
-                  disabled={!selectedGroup}
+                  disabled={!selectedGroup && !isEditing}
                   aria-invalid={Boolean(errors.paidBy)}
                   className={`hs-select ${errors.paidBy ? 'hs-input--error' : ''}`}
                 >
                   <option value="">
-                    {selectedGroup ? 'Select member who paid...' : 'Select a group first'}
+                    {selectedGroup || isEditing
+                      ? 'Select member who paid...'
+                      : 'Select a group first'}
                   </option>
                   {members.map((member) => (
                     <option key={member.id} value={member.id}>
                       {member.name}
+                      {member.isFormer ? ' (former member)' : ''}
                     </option>
                   ))}
                 </select>
@@ -348,23 +582,51 @@ export function AddExpensePage({
                   Split Between Members
                 </h2>
                 <p className="form-section-card__subtitle">
-                  Choose equal splitting or enter custom amounts per member.
+                  Select participating members and choose equal, exact, or percentage splitting.
                 </p>
               </div>
-              {values.splitType === 'custom' && selectedGroup && hasValidAmount && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleAutoFillEqual}
-                >
-                  Auto-fill equal
-                </Button>
-              )}
+              <div className="split-section-actions">
+                {(selectedGroup || isEditing) &&
+                  participatingMembers.length < members.length && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleSelectAllMembers}
+                    >
+                      Select all ({members.length})
+                    </Button>
+                  )}
+                {values.splitType === 'custom' &&
+                  (selectedGroup || isEditing) &&
+                  hasValidAmount &&
+                  participatingMembers.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleAutoFillEqual}
+                    >
+                      Auto-fill equal
+                    </Button>
+                  )}
+                {values.splitType === 'percentage' &&
+                  (selectedGroup || isEditing) &&
+                  participatingMembers.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleAutoFillEqualPercentages}
+                    >
+                      Auto-fill equal %
+                    </Button>
+                  )}
+              </div>
             </div>
 
             <div
-              className="split-type-grid"
+              className="split-type-grid split-type-grid--three"
               role="radiogroup"
               aria-label="Split type"
             >
@@ -379,7 +641,7 @@ export function AddExpensePage({
               >
                 <span className="split-type-option__title">Split Equally</span>
                 <span className="split-type-option__desc">
-                  Divide total amount evenly across all group members.
+                  Divide total evenly across selected members.
                 </span>
               </button>
 
@@ -392,14 +654,29 @@ export function AddExpensePage({
                 }`}
                 onClick={() => handleSplitTypeChange('custom')}
               >
-                <span className="split-type-option__title">Custom Split</span>
+                <span className="split-type-option__title">Exact Amount</span>
                 <span className="split-type-option__desc">
-                  Enter an exact amount for each individual member.
+                  Enter an exact ₹ share for each selected member.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={values.splitType === 'percentage'}
+                className={`split-type-option ${
+                  values.splitType === 'percentage' ? 'split-type-option--active' : ''
+                }`}
+                onClick={() => handleSplitTypeChange('percentage')}
+              >
+                <span className="split-type-option__title">Percentage</span>
+                <span className="split-type-option__desc">
+                  Enter % shares totaling exactly 100%.
                 </span>
               </button>
             </div>
 
-            {!selectedGroup ? (
+            {!selectedGroup && !isEditing ? (
               <div className="members-empty">
                 <p className="members-empty__title">No group selected yet</p>
                 <p className="members-empty__text">
@@ -409,13 +686,27 @@ export function AddExpensePage({
             ) : (
               <>
                 <ul className="split-members-list" aria-label="Member share breakdown">
-                  {members.map((member, index) => {
-                    const equalEntry = equalShares[index];
+                  {members.map((member) => {
+                    const isSelected = selectedSet.has(member.id);
+                    const equalEntry = equalShareMap.get(member.id);
+                    const pctEntry = percentageShareMap.get(member.id);
                     const isPayer = values.paidBy === member.id;
 
                     return (
-                      <li key={member.id} className="split-member-row">
+                      <li
+                        key={member.id}
+                        className={`split-member-row ${
+                          isSelected ? '' : 'split-member-row--excluded'
+                        }`}
+                      >
                         <div className="member-item__left">
+                          <input
+                            type="checkbox"
+                            className="split-member-checkbox"
+                            checked={isSelected}
+                            onChange={() => handleToggleMember(member.id)}
+                            aria-label={`Include ${member.name} in split`}
+                          />
                           <span className="member-item__avatar" aria-hidden="true">
                             {getInitials(member.name)}
                           </span>
@@ -425,17 +716,54 @@ export function AddExpensePage({
                               {isPayer && (
                                 <span className="split-payer-tag">Payer</span>
                               )}
+                              {member.isFormer && (
+                                <span className="split-former-tag">Former</span>
+                              )}
                             </p>
                             <p className="member-item__email">{member.email}</p>
                           </div>
                         </div>
 
-                        {values.splitType === 'equal' ? (
+                        {!isSelected ? (
+                          <span className="split-excluded-tag">Excluded</span>
+                        ) : values.splitType === 'equal' ? (
                           <span className="split-member-row__share">
                             {hasValidAmount
                               ? formatCurrency(equalEntry?.amount || 0)
                               : '₹0.00'}
                           </span>
+                        ) : values.splitType === 'percentage' ? (
+                          <div className="split-member-row__pct-group">
+                            <span className="split-member-row__pct-preview">
+                              {hasValidAmount
+                                ? formatCurrency(pctEntry?.amount || 0)
+                                : '₹0.00'}
+                            </span>
+                            <div className="split-member-row__pct-wrap">
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                step="0.01"
+                                inputMode="decimal"
+                                aria-label={`Percentage share for ${member.name}`}
+                                placeholder="0"
+                                value={percentages[member.id] ?? ''}
+                                onChange={(event) =>
+                                  handlePercentageChange(
+                                    member.id,
+                                    event.target.value
+                                  )
+                                }
+                                className={`hs-input split-member-row__pct-input ${
+                                  errors.split ? 'hs-input--error' : ''
+                                }`}
+                              />
+                              <span className="hs-input-suffix" aria-hidden="true">
+                                %
+                              </span>
+                            </div>
+                          </div>
                         ) : (
                           <div className="split-member-row__input-wrap">
                             <span className="hs-input-prefix" aria-hidden="true">
@@ -468,40 +796,38 @@ export function AddExpensePage({
 
                 <div
                   className={`split-summary-bar ${
-                    values.splitType === 'custom' && hasValidAmount
+                    values.splitType === 'custom' && hasValidAmount && participatingMembers.length > 0
                       ? customMatched
                         ? 'split-summary-bar--matched'
                         : 'split-summary-bar--mismatch'
-                      : ''
+                      : values.splitType === 'percentage' && participatingMembers.length > 0
+                        ? pctMatched
+                          ? 'split-summary-bar--matched'
+                          : 'split-summary-bar--mismatch'
+                        : ''
                   }`}
                 >
                   <div className="split-summary-bar__totals">
                     <span className="split-summary-bar__label">
                       {values.splitType === 'equal'
                         ? 'Total divided equally'
-                        : 'Total of individual shares'}
+                        : values.splitType === 'percentage'
+                          ? 'Total percentage allocated'
+                          : 'Total of individual shares'}
                     </span>
                     <span className="split-summary-bar__value">
                       {values.splitType === 'equal'
-                        ? `${formatCurrency(hasValidAmount ? Number(values.amount) : 0)} (${members.length} ${members.length === 1 ? 'member' : 'members'})`
-                        : `${formatCurrency(customAllocatedPaise / 100)} of ${formatCurrency(hasValidAmount ? Number(values.amount) : 0)}`}
+                        ? `${formatCurrency(hasValidAmount ? Number(values.amount) : 0)} (${participatingMembers.length} of ${members.length} ${members.length === 1 ? 'member' : 'members'})`
+                        : values.splitType === 'percentage'
+                          ? `${Number((percentageScaledTotal / PERCENT_SCALE).toFixed(4))}% of 100%`
+                          : `${formatCurrency(customAllocatedPaise / 100)} of ${formatCurrency(hasValidAmount ? Number(values.amount) : 0)}`}
                     </span>
                   </div>
 
                   <span
-                    className={`split-summary-bar__status split-summary-bar__status--${
-                      values.splitType === 'equal'
-                        ? hasValidAmount
-                          ? 'matched'
-                          : 'neutral'
-                        : customStatusClass
-                    }`}
+                    className={`split-summary-bar__status split-summary-bar__status--${splitStatusClass}`}
                   >
-                    {values.splitType === 'equal'
-                      ? hasValidAmount
-                        ? 'Balanced equally'
-                        : 'Enter amount'
-                      : customStatusText}
+                    {splitStatusText}
                   </span>
                 </div>
               </>
@@ -535,7 +861,13 @@ export function AddExpensePage({
               size="md"
               disabled={submitting}
             >
-              {submitting ? 'Saving Expense...' : 'Save Expense'}
+              {submitting
+                ? isEditing
+                  ? 'Saving Changes...'
+                  : 'Saving Expense...'
+                : isEditing
+                  ? 'Save Changes'
+                  : 'Save Expense'}
             </Button>
           </div>
         </div>
@@ -546,7 +878,7 @@ export function AddExpensePage({
             <div>
               <h2 className="form-section-card__title">Expense Summary</h2>
               <p className="form-section-card__subtitle">
-                Review details before saving
+                Review details before {isEditing ? 'updating' : 'saving'}
               </p>
             </div>
           </div>
@@ -561,7 +893,7 @@ export function AddExpensePage({
             <div className="expense-summary-row">
               <span className="expense-summary-row__label">Group</span>
               <span className="expense-summary-row__value">
-                {selectedGroup?.name || '—'}
+                {selectedGroup?.name || editingExpense?.groupName || '—'}
               </span>
             </div>
             <div className="expense-summary-row">
@@ -578,8 +910,16 @@ export function AddExpensePage({
             </div>
             <div className="expense-summary-row">
               <span className="expense-summary-row__label">Split type</span>
+              <span className="expense-summary-row__value">{splitTypeLabel}</span>
+            </div>
+            <div className="expense-summary-row">
+              <span className="expense-summary-row__label">Participants</span>
               <span className="expense-summary-row__value">
-                {values.splitType === 'equal' ? 'Split Equally' : 'Custom Split'}
+                {selectedGroup || isEditing
+                  ? `${participatingMembers.length} of ${members.length} ${
+                      members.length === 1 ? 'member' : 'members'
+                    }`
+                  : '—'}
               </span>
             </div>
           </div>
@@ -592,7 +932,7 @@ export function AddExpensePage({
           </div>
 
           <div className="group-preview__tip">
-            Expenses and calculated splits are validated and saved on the backend.
+            Expenses and calculated splits are validated in integer paise and saved on the backend.
           </div>
         </aside>
       </form>

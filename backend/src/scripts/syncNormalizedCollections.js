@@ -222,6 +222,10 @@ export async function syncNormalizedCollections({ ensureIndexes = false } = {}) 
             name,
             amountPaise: split.amountPaise,
             amount: split.amount,
+            percentage:
+              typeof split.percentage === 'number' && Number.isFinite(split.percentage)
+                ? split.percentage
+                : null,
           },
           $setOnInsert: {
             expenseId: expense._id,
