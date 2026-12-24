@@ -1,10 +1,8 @@
 import { useMemo, useState } from 'react';
+import { Alert } from '../components/Alert.jsx';
+import { Button } from '../components/Button.jsx';
 import { SummaryCard } from '../components/SummaryCard.jsx';
-import {
-  formatCurrency,
-  getInitials,
-  MOCK_BALANCES,
-} from '../data/mockDashboardData.js';
+import { formatCurrency, getInitials } from '../utils/formatters.js';
 
 const FILTER_OPTIONS = [
   { id: 'all', label: 'All' },
@@ -12,22 +10,33 @@ const FILTER_OPTIONS = [
   { id: 'owes-you', label: 'Owes You' },
 ];
 
-export function BalancesPage({ balances = MOCK_BALANCES }) {
+export function BalancesPage({
+  balances = [],
+  summary = null,
+  loading = false,
+  error = '',
+  onRetry,
+}) {
   const [activeFilter, setActiveFilter] = useState('all');
 
   const totals = useMemo(() => {
-    const youOwe = balances
-      .filter((item) => item.status === 'you-owe')
-      .reduce((sum, item) => sum + item.amount, 0);
-    const youAreOwed = balances
-      .filter((item) => item.status === 'owes-you')
-      .reduce((sum, item) => sum + item.amount, 0);
-    const net = youAreOwed - youOwe;
     const oweCount = balances.filter((item) => item.status === 'you-owe').length;
     const owedCount = balances.filter((item) => item.status === 'owes-you').length;
 
+    const youOwe =
+      summary?.youOwe ??
+      balances
+        .filter((item) => item.status === 'you-owe')
+        .reduce((sum, item) => sum + item.amount, 0);
+    const youAreOwed =
+      summary?.youAreOwed ??
+      balances
+        .filter((item) => item.status === 'owes-you')
+        .reduce((sum, item) => sum + item.amount, 0);
+    const net = summary?.netBalance ?? youAreOwed - youOwe;
+
     return { youOwe, youAreOwed, net, oweCount, owedCount };
-  }, [balances]);
+  }, [balances, summary]);
 
   const filteredBalances = useMemo(() => {
     if (activeFilter === 'all') return balances;
@@ -64,10 +73,23 @@ export function BalancesPage({ balances = MOCK_BALANCES }) {
             Balances
           </h1>
           <p className="dash-header__subtitle">
-            Track what you owe and what roommates owe you across all hostel groups.
+            Live balances calculated from your expenses and completed settlements.
           </p>
         </div>
       </section>
+
+      {error && (
+        <Alert variant="error" title="Could not load balances">
+          <span className="dash-notice">
+            <span>{error}</span>
+            {onRetry && (
+              <Button variant="secondary" size="sm" onClick={onRetry}>
+                Retry
+              </Button>
+            )}
+          </span>
+        </Alert>
+      )}
 
       <section className="summary-grid" aria-label="Balance overview">
         <SummaryCard
@@ -111,7 +133,7 @@ export function BalancesPage({ balances = MOCK_BALANCES }) {
                 Individual Balances
               </h2>
               <p className="dash-panel__subtitle">
-                Sample balances per roommate and group
+                Calculated net amounts per roommate and group
               </p>
             </div>
 
@@ -144,11 +166,24 @@ export function BalancesPage({ balances = MOCK_BALANCES }) {
           </div>
         </div>
 
-        {filteredBalances.length === 0 ? (
+        {loading ? (
           <div className="balances-empty">
-            <p className="balances-empty__title">No balances in this filter</p>
+            <p className="balances-empty__title">Loading balances...</p>
             <p className="balances-empty__text">
-              Try switching to another tab to view remaining balances.
+              Calculating who owes whom across your groups.
+            </p>
+          </div>
+        ) : filteredBalances.length === 0 ? (
+          <div className="balances-empty">
+            <p className="balances-empty__title">
+              {balances.length === 0
+                ? 'All settled up'
+                : 'No balances in this filter'}
+            </p>
+            <p className="balances-empty__text">
+              {balances.length === 0
+                ? 'Add an expense in a group to see calculated balances here.'
+                : 'Try switching to another tab to view remaining balances.'}
             </p>
           </div>
         ) : (
@@ -210,8 +245,15 @@ export function BalancesPage({ balances = MOCK_BALANCES }) {
 
         <footer className="balances-footer">
           <span>
-            Showing <strong className="balances-footer__strong">{filteredBalances.length}</strong> of{' '}
-            <strong className="balances-footer__strong">{balances.length}</strong> balance entries
+            Showing{' '}
+            <strong className="balances-footer__strong">
+              {filteredBalances.length}
+            </strong>{' '}
+            of{' '}
+            <strong className="balances-footer__strong">
+              {balances.length}
+            </strong>{' '}
+            balance entries
           </span>
           <span>
             {activeFilter === 'all'

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { getInitials, MOCK_NOTIFICATIONS } from '../data/mockDashboardData.js';
+import { getInitials } from '../utils/formatters.js';
 import { BellIcon, MenuIcon } from './icons.jsx';
 
-export function TopNavbar({ user, onOpenMenu }) {
+export function TopNavbar({ user, notifications = [], onOpenMenu }) {
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef(null);
 
@@ -61,7 +61,9 @@ export function TopNavbar({ user, onOpenMenu }) {
             aria-haspopup="true"
           >
             <BellIcon size={18} />
-            <span className="icon-btn__dot" aria-hidden="true" />
+            {notifications.length > 0 && (
+              <span className="icon-btn__dot" aria-hidden="true" />
+            )}
           </button>
 
           {notifOpen && (
@@ -69,17 +71,24 @@ export function TopNavbar({ user, onOpenMenu }) {
               <div className="notif-popover__header">
                 <span>Notifications</span>
                 <span className="notif-popover__count">
-                  {MOCK_NOTIFICATIONS.length} new
+                  {notifications.length} {notifications.length === 1 ? 'new' : 'updates'}
                 </span>
               </div>
-              <ul className="notif-list">
-                {MOCK_NOTIFICATIONS.map((item) => (
-                  <li key={item.id} className="notif-item">
-                    <p className="notif-item__text">{item.text}</p>
-                    <p className="notif-item__time">{item.time}</p>
-                  </li>
-                ))}
-              </ul>
+              {notifications.length === 0 ? (
+                <div className="notif-item">
+                  <p className="notif-item__text">No new notifications yet.</p>
+                  <p className="notif-item__time">You&apos;re all caught up</p>
+                </div>
+              ) : (
+                <ul className="notif-list">
+                  {notifications.map((item) => (
+                    <li key={item.id} className="notif-item">
+                      <p className="notif-item__text">{item.text}</p>
+                      <p className="notif-item__time">{item.time}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
         </div>

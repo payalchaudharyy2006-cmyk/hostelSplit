@@ -23,6 +23,7 @@ export function SignupPage({ onNavigateToLogin, onSignupSuccess }) {
   const [errors, setErrors] = useState({});
   const [touched, setTouched] = useState({});
   const [feedback, setFeedback] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const strength = getPasswordStrength(values.password);
 
@@ -85,7 +86,7 @@ export function SignupPage({ onNavigateToLogin, onSignupSuccess }) {
     }));
   };
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
 
     const validationErrors = validateSignupForm(values);
@@ -108,19 +109,26 @@ export function SignupPage({ onNavigateToLogin, onSignupSuccess }) {
 
     const trimmedName = values.fullName.trim();
     const trimmedEmail = values.email.trim();
-    if (onSignupSuccess) {
-      onSignupSuccess({
+    if (!onSignupSuccess) return;
+
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await onSignupSuccess({
         fullName: trimmedName,
         email: trimmedEmail,
+        password: values.password,
       });
-      return;
+    } catch (error) {
+      setFeedback({
+        variant: 'error',
+        title: 'Could not create account',
+        message:
+          error.message || 'Unable to register right now. Please try again.',
+      });
+    } finally {
+      setSubmitting(false);
     }
-
-    setFeedback({
-      variant: 'success',
-      title: 'Account form validated',
-      message: `Looks good, ${trimmedName}! Account creation for ${trimmedEmail} will be saved once backend authentication is connected.`,
-    });
   };
 
   return (
@@ -226,8 +234,14 @@ export function SignupPage({ onNavigateToLogin, onSignupSuccess }) {
           required
         />
 
-        <Button type="submit" variant="primary" size="md" fullWidth>
-          Create Account
+        <Button
+          type="submit"
+          variant="primary"
+          size="md"
+          fullWidth
+          disabled={submitting}
+        >
+          {submitting ? 'Creating Account...' : 'Create Account'}
         </Button>
       </form>
 

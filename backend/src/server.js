@@ -1,23 +1,22 @@
-import cors from 'cors';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import express from 'express';
+import { createApp } from './app.js';
+import { connectDatabase } from './config/db.js';
 
-dotenv.config();
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
-const app = express();
 const PORT = process.env.PORT || 5000;
+const app = createApp();
 
-app.use(cors());
-app.use(express.json());
+async function startServer() {
+  await connectDatabase();
 
-app.get('/api/health', (_req, res) => {
-  res.status(200).json({
-    status: 'ok',
-    service: 'hostelsplit-backend',
-    timestamp: new Date().toISOString(),
+  app.listen(PORT, () => {
+    console.log(`HostelSplit backend running at http://localhost:${PORT}`);
   });
-});
+}
 
-app.listen(PORT, () => {
-  console.log(`HostelSplit backend running at http://localhost:${PORT}`);
-});
+startServer();

@@ -1,17 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert } from './components/Alert.jsx';
 import { AuthLayout } from './components/AuthLayout.jsx';
 import { Button } from './components/Button.jsx';
 import { DashboardShell } from './components/DashboardShell.jsx';
 import { NAV_ITEMS } from './components/Sidebar.jsx';
-import { PlusIcon, UsersIcon, XIcon } from './components/icons.jsx';
-import {
-  DEFAULT_USER,
-  formatDisplayDate,
-  MOCK_GROUPS,
-  MOCK_SETTLEMENTS,
-  RECENT_ACTIVITY,
-} from './data/mockDashboardData.js';
+import { PlusIcon, UserPlusIcon, UsersIcon, XIcon } from './components/icons.jsx';
 import { AddExpensePage } from './pages/AddExpensePage.jsx';
 import { BalancesPage } from './pages/BalancesPage.jsx';
 import { CreateGroupPage } from './pages/CreateGroupPage.jsx';
@@ -19,6 +12,12 @@ import { DashboardPage } from './pages/DashboardPage.jsx';
 import { LoginPage } from './pages/LoginPage.jsx';
 import { SettlementsPage } from './pages/SettlementsPage.jsx';
 import { SignupPage } from './pages/SignupPage.jsx';
+import {
+  api,
+  getAuthToken,
+  setAuthToken,
+  setUnauthorizedHandler,
+} from './services/api.js';
 
 const ROUTES = {
   login: '#/login',
@@ -55,32 +54,141 @@ function getInitialView() {
   return match ? match[0] : 'login';
 }
 
-function deriveNameFromEmail(email) {
-  const localPart = email.split('@')[0] || 'Student';
-  const words = localPart.split(/[._-]+/).filter(Boolean);
-  if (words.length === 0) return DEFAULT_USER.fullName;
-  return words
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
-}
-
 function App() {
   const [view, setView] = useState(getInitialView);
-  const [currentUser, setCurrentUser] = useState(DEFAULT_USER);
-  const [groups, setGroups] = useState(MOCK_GROUPS);
-  const [expenses, setExpenses] = useState(RECENT_ACTIVITY);
-  const [settlements, setSettlements] = useState(MOCK_SETTLEMENTS);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(() => Boolean(getAuthToken()));
+  const [authNotice, setAuthNotice] = useState(null);
+
+  const [dashboardData, setDashboardData] = useState({
+    summaryStats: [],
+    recentActivity: [],
+    groups: [],
+    settlementSummary: null,
+  });
+  const [groups, setGroups] = useState([]);
+  const [expenses, setExpenses] = useState([]);
+  const [balancesData, setBalancesData] = useState({
+    summary: null,
+    balances: [],
+  });
+  const [settlementsData, setSettlementsData] = useState({
+    summary: null,
+    settlements: [],
+  });
+
+  const [loadingMap, setLoadingMap] = useState({});
+  const [errorMap, setErrorMap] = useState({});
   const [statusBanner, setStatusBanner] = useState(null);
 
+  // Add Member modal state on My Groups page
+  const [memberModalGroup, setMemberModalGroup] = useState(null);
+  const [memberDraft, setMemberDraft] = useState({ name: '', email: '' });
+  const [memberModalError, setMemberModalError] = useState('');
+  const [memberSubmitting, setMemberSubmitting] = useState(false);
+
+  const navigate = useCallback((nextView) => {
+    setView(nextView);
+    window.location.hash = ROUTES[nextView] || ROUTES.login;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const resetUserData = useCallback(() => {
+    setDashboardData({
+      summaryStats: [],
+      recentActivity: [],
+      groups: [],
+      settlementSummary: null,
+    });
+    setGroups([]);
+    setExpenses([]);
+    setBalancesData({ summary: null, balances: [] });
+    setSettlementsData({ summary: null, settlements: [] });
+    setErrorMap({});
+    setLoadingMap({});
+    setStatusBanner(null);
+  }, []);
+
+  const handleSessionExpired = useCallback(
+    (message) => {
+      setAuthToken(null);
+      setCurrentUser(null);
+      resetUserData();
+      setAuthNotice({
+        variant: 'warning',
+        title: 'Session expired',
+        message: message || 'Your session expired. Please log in again.',
+      });
+      navigate('login');
+    },
+    [navigate, resetUserData]
+  );
+
+  useEffect(() => {
+    setUnauthorizedHandler(handleSessionExpired);
+    return () => setUnauthorizedHandler(null);
+  }, [handleSessionExpired]);
+
+  // Restore session from saved JWT on initial load
+  useEffect(() => {
+    const token = getAuthToken();
+    if (!token) {
+      setAuthChecking(false);
+      return;
+    }
+
+    let cancelled = false;
+    api.auth
+      .me()
+      .then((res) => {
+        if (cancelled) return;
+        setCurrentUser(res.user);
+        setAuthNotice(null);
+        const currentHashView = getInitialView();
+        if (currentHashView === 'login' || currentHashView === 'signup') {
+          navigate('dashboard');
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAuthToken(null);
+        setCurrentUser(null);
+        if (APP_SECTIONS.has(getInitialView())) {
+          setAuthNotice({
+            variant: 'warning',
+            title: 'Please log in',
+            message: 'Your saved session is no longer valid. Please log in again.',
+          });
+          navigate('login');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAuthChecking(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [navigate]);
+
+  // Listen to browser hash changes
   useEffect(() => {
     const handleHashChange = () => {
       setView(getInitialView());
     };
-
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
+  // Protect authenticated routes
+  useEffect(() => {
+    if (authChecking) return;
+    if (!currentUser && APP_SECTIONS.has(view)) {
+      navigate('login');
+    }
+  }, [authChecking, currentUser, view, navigate]);
+
+  // Dynamic document title
   useEffect(() => {
     const titleMap = {
       login: 'Log In — HostelSplit',
@@ -97,85 +205,233 @@ function App() {
     document.title = titleMap[view] || 'HostelSplit';
   }, [view]);
 
-  const navigate = (nextView) => {
-    setView(nextView);
-    window.location.hash = ROUTES[nextView] || ROUTES.login;
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  const setKeyState = (setter, key, value) => {
+    setter((prev) => ({ ...prev, [key]: value }));
   };
 
-  const handleLoginSuccess = ({ email }) => {
-    setCurrentUser({
-      fullName: deriveNameFromEmail(email),
-      email,
-      roomLabel: DEFAULT_USER.roomLabel,
-    });
+  const loadDashboard = useCallback(async () => {
+    setKeyState(setLoadingMap, 'dashboard', true);
+    setKeyState(setErrorMap, 'dashboard', '');
+    try {
+      const res = await api.dashboard.get();
+      setDashboardData({
+        summaryStats: res.summaryStats || [],
+        recentActivity: res.recentActivity || [],
+        groups: res.groups || [],
+        settlementSummary: res.settlementSummary || null,
+      });
+    } catch (err) {
+      setKeyState(setErrorMap, 'dashboard', err.message);
+    } finally {
+      setKeyState(setLoadingMap, 'dashboard', false);
+    }
+  }, []);
+
+  const loadGroups = useCallback(async () => {
+    setKeyState(setLoadingMap, 'groups', true);
+    setKeyState(setErrorMap, 'groups', '');
+    try {
+      const res = await api.groups.list();
+      setGroups(res.groups || []);
+    } catch (err) {
+      setKeyState(setErrorMap, 'groups', err.message);
+    } finally {
+      setKeyState(setLoadingMap, 'groups', false);
+    }
+  }, []);
+
+  const loadExpenses = useCallback(async () => {
+    setKeyState(setLoadingMap, 'expenses', true);
+    setKeyState(setErrorMap, 'expenses', '');
+    try {
+      const res = await api.expenses.list();
+      setExpenses(res.expenses || []);
+    } catch (err) {
+      setKeyState(setErrorMap, 'expenses', err.message);
+    } finally {
+      setKeyState(setLoadingMap, 'expenses', false);
+    }
+  }, []);
+
+  const loadBalances = useCallback(async () => {
+    setKeyState(setLoadingMap, 'balances', true);
+    setKeyState(setErrorMap, 'balances', '');
+    try {
+      const res = await api.balances.list('all');
+      setBalancesData({
+        summary: res.summary || null,
+        balances: res.balances || [],
+      });
+    } catch (err) {
+      setKeyState(setErrorMap, 'balances', err.message);
+    } finally {
+      setKeyState(setLoadingMap, 'balances', false);
+    }
+  }, []);
+
+  const loadSettlements = useCallback(async () => {
+    setKeyState(setLoadingMap, 'settlements', true);
+    setKeyState(setErrorMap, 'settlements', '');
+    try {
+      const res = await api.settlements.list('all');
+      setSettlementsData({
+        summary: res.summary || null,
+        settlements: res.settlements || [],
+      });
+    } catch (err) {
+      setKeyState(setErrorMap, 'settlements', err.message);
+    } finally {
+      setKeyState(setLoadingMap, 'settlements', false);
+    }
+  }, []);
+
+  // Load real data for the active section
+  useEffect(() => {
+    if (!currentUser || authChecking) return;
+
+    if (view === 'dashboard') {
+      loadDashboard();
+    } else if (view === 'groups' || view === 'add-expense') {
+      loadGroups();
+    } else if (view === 'expenses') {
+      loadExpenses();
+    } else if (view === 'balances') {
+      loadBalances();
+    } else if (view === 'settlements') {
+      loadSettlements();
+      loadGroups();
+    }
+  }, [
+    currentUser,
+    authChecking,
+    view,
+    loadDashboard,
+    loadGroups,
+    loadExpenses,
+    loadBalances,
+    loadSettlements,
+  ]);
+
+  const handleLoginSuccess = async ({ email, password, rememberMe }) => {
+    const res = await api.auth.login({ email, password });
+    setAuthToken(res.token, { remember: rememberMe });
+    setCurrentUser(res.user);
+    setAuthNotice(null);
     setStatusBanner(null);
     navigate('dashboard');
   };
 
-  const handleSignupSuccess = ({ fullName, email }) => {
-    setCurrentUser({
-      fullName,
-      email,
-      roomLabel: DEFAULT_USER.roomLabel,
-    });
+  const handleSignupSuccess = async ({ fullName, email, password }) => {
+    const res = await api.auth.signup({ fullName, email, password });
+    setAuthToken(res.token, { remember: true });
+    setCurrentUser(res.user);
+    setAuthNotice(null);
     setStatusBanner(null);
     navigate('dashboard');
   };
 
   const handleLogout = () => {
-    setCurrentUser(DEFAULT_USER);
-    setStatusBanner(null);
+    setAuthToken(null);
+    setCurrentUser(null);
+    resetUserData();
+    setAuthNotice(null);
     navigate('login');
   };
 
-  const handleCreateGroup = (newGroup) => {
-    setGroups((prev) => [newGroup, ...prev]);
+  const handleCreateGroup = async (payload) => {
+    const res = await api.groups.create(payload);
+    const created = res.group;
     setStatusBanner({
       variant: 'success',
-      title: `Group "${newGroup.name}" created`,
-      message: `Added to your local groups (${newGroup.category}) with ${
-        newGroup.membersCount
-      } ${newGroup.membersCount === 1 ? 'member' : 'members'}.`,
+      title: `Group "${created.name}" created`,
+      message: `Saved to MongoDB (${created.category}) with ${created.membersCount} ${
+        created.membersCount === 1 ? 'member' : 'members'
+      }.`,
     });
     navigate('groups');
+    loadGroups();
   };
 
-  const handleSaveExpense = (newExpense) => {
-    setExpenses((prev) => [newExpense, ...prev]);
+  const handleOpenAddMember = (group) => {
+    setMemberModalGroup(group);
+    setMemberDraft({ name: '', email: '' });
+    setMemberModalError('');
+  };
+
+  const handleAddMemberSubmit = async (event) => {
+    event.preventDefault();
+    if (!memberModalGroup) return;
+    setMemberModalError('');
+
+    const name = memberDraft.name.trim();
+    const email = memberDraft.email.trim();
+    if (name.length < 2 || !email) {
+      setMemberModalError('Please enter both member name and email.');
+      return;
+    }
+
+    setMemberSubmitting(true);
+    try {
+      const res = await api.groups.addMember(memberModalGroup.id, {
+        name,
+        email,
+      });
+      setGroups((prev) =>
+        prev.map((g) => (g.id === res.group.id ? res.group : g))
+      );
+      setStatusBanner({
+        variant: 'success',
+        title: 'Member added',
+        message: `${name} was added to "${res.group.name}".`,
+      });
+      setMemberModalGroup(null);
+    } catch (err) {
+      setMemberModalError(err.message || 'Could not add member.');
+    } finally {
+      setMemberSubmitting(false);
+    }
+  };
+
+  const handleSaveExpense = async (payload) => {
+    const res = await api.expenses.create(payload);
+    const created = res.expense;
     setStatusBanner({
       variant: 'success',
-      title: `Expense "${newExpense.title}" saved`,
-      message: `${newExpense.amount} added to ${newExpense.groupName} (${
-        newExpense.splitType === 'equal' ? 'Split Equally' : 'Custom Split'
+      title: `Expense "${created.title}" saved`,
+      message: `${created.amount} added to ${created.groupName} (${
+        created.splitType === 'equal' ? 'Split Equally' : 'Custom Split'
       }).`,
     });
     navigate('expenses');
+    loadExpenses();
   };
 
-  const handleMarkAsSettled = (settlementId) => {
-    const now = new Date();
-    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
-      2,
-      '0'
-    )}-${String(now.getDate()).padStart(2, '0')}`;
-    const todayDisplay = formatDisplayDate(todayIso);
+  const handleCreateSettlement = async (payload) => {
+    await api.settlements.create(payload);
+    await Promise.all([loadSettlements(), loadBalances()]);
+  };
 
-    setSettlements((prev) =>
-      prev.map((item) =>
-        item.id === settlementId
-          ? {
-              ...item,
-              status: 'completed',
-              settledDate: todayDisplay,
-              method: 'Marked manually',
-            }
-          : item
-      )
+  const handleMarkAsSettled = async (settlementId) => {
+    await api.settlements.markSettled(settlementId, 'Marked manually');
+    await Promise.all([loadSettlements(), loadBalances()]);
+  };
+
+  if (authChecking) {
+    return (
+      <AuthLayout>
+        <section className="hs-card auth-card" aria-live="polite">
+          <header className="auth-header">
+            <h2 className="auth-title">Restoring session...</h2>
+            <p className="auth-subtitle">
+              Verifying your HostelSplit account with the server.
+            </p>
+          </header>
+        </section>
+      </AuthLayout>
     );
-  };
+  }
 
-  if (APP_SECTIONS.has(view)) {
+  if (currentUser && APP_SECTIONS.has(view)) {
     const activeSidebarSection =
       view === 'create-group'
         ? 'groups'
@@ -197,8 +453,13 @@ function App() {
       >
         {view === 'dashboard' && (
           <DashboardPage
-            groups={groups}
-            expenses={expenses}
+            summaryStats={dashboardData.summaryStats}
+            groups={dashboardData.groups}
+            expenses={dashboardData.recentActivity}
+            settlementSummary={dashboardData.settlementSummary}
+            loading={Boolean(loadingMap.dashboard)}
+            error={errorMap.dashboard || ''}
+            onRetry={loadDashboard}
             onSelectSection={(section) => {
               setStatusBanner(null);
               navigate(section);
@@ -240,7 +501,8 @@ function App() {
                   My Groups
                 </h1>
                 <p className="dash-header__subtitle">
-                  Manage your {groups.length} active hostel, trip, and roommate groups.
+                  Manage your {groups.length} active hostel, trip, and roommate{' '}
+                  {groups.length === 1 ? 'group' : 'groups'}.
                 </p>
               </div>
               <Button
@@ -255,6 +517,17 @@ function App() {
                 <span>Create Group</span>
               </Button>
             </section>
+
+            {errorMap.groups && (
+              <Alert variant="error" title="Could not load groups">
+                <span className="dash-notice">
+                  <span>{errorMap.groups}</span>
+                  <Button variant="secondary" size="sm" onClick={loadGroups}>
+                    Retry
+                  </Button>
+                </span>
+              </Alert>
+            )}
 
             {statusBanner && (
               <Alert variant={statusBanner.variant} title={statusBanner.title}>
@@ -272,44 +545,167 @@ function App() {
               </Alert>
             )}
 
-            <section className="groups-overview-grid" aria-label="All groups">
-              {groups.map((group) => (
-                <article key={group.id} className="group-overview-card">
-                  <div className="group-overview-card__top">
-                    <div className="group-card__left">
-                      <span className="group-card__avatar" aria-hidden="true">
-                        {group.initials}
-                      </span>
-                      <div className="group-card__info">
-                        <h2 className="group-card__name">{group.name}</h2>
-                        <span className="group-preview__badge">
-                          {group.category || 'Hostel'}
+            {loadingMap.groups ? (
+              <section className="dash-panel" aria-live="polite">
+                <div className="balances-empty">
+                  <p className="balances-empty__title">Loading groups...</p>
+                  <p className="balances-empty__text">
+                    Fetching your hostel groups from the server.
+                  </p>
+                </div>
+              </section>
+            ) : groups.length === 0 ? (
+              <section className="dash-panel">
+                <div className="balances-empty">
+                  <p className="balances-empty__title">No groups yet</p>
+                  <p className="balances-empty__text">
+                    Create your first group to start adding members and splitting expenses.
+                  </p>
+                </div>
+              </section>
+            ) : (
+              <section className="groups-overview-grid" aria-label="All groups">
+                {groups.map((group) => (
+                  <article key={group.id} className="group-overview-card">
+                    <div className="group-overview-card__top">
+                      <div className="group-card__left">
+                        <span className="group-card__avatar" aria-hidden="true">
+                          {group.initials}
                         </span>
+                        <div className="group-card__info">
+                          <h2 className="group-card__name">{group.name}</h2>
+                          <span className="group-preview__badge">
+                            {group.category || 'Hostel'}
+                          </span>
+                        </div>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleOpenAddMember(group)}
+                      >
+                        <UserPlusIcon size={14} />
+                        <span>Add Member</span>
+                      </Button>
+                    </div>
+
+                    <p className="group-overview-card__desc">
+                      {group.description || 'Shared expenses group in HostelSplit.'}
+                    </p>
+
+                    <div className="group-overview-card__footer">
+                      <span className="group-card__members">
+                        <UsersIcon size={14} />
+                        <span>
+                          {group.membersCount}{' '}
+                          {group.membersCount === 1 ? 'member' : 'members'}
+                        </span>
+                      </span>
+                      <span
+                        className={`group-balance group-balance--${group.balanceTone}`}
+                      >
+                        {group.netBalance}
+                      </span>
+                    </div>
+                  </article>
+                ))}
+              </section>
+            )}
+
+            {memberModalGroup && (
+              <div
+                className="hs-modal-backdrop"
+                onClick={() => !memberSubmitting && setMemberModalGroup(null)}
+                role="presentation"
+              >
+                <div
+                  className="hs-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="add-member-modal-title"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="hs-modal__header">
+                    <div>
+                      <h2 id="add-member-modal-title" className="hs-modal__title">
+                        Add Member
+                      </h2>
+                      <p className="hs-modal__subtitle">
+                        {memberModalGroup.name}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="hs-modal__close"
+                      onClick={() => setMemberModalGroup(null)}
+                      aria-label="Close add member dialog"
+                    >
+                      <XIcon size={18} />
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleAddMemberSubmit} noValidate>
+                    <div className="hs-modal__body">
+                      {memberModalError && (
+                        <Alert variant="error" title="Could not add member">
+                          {memberModalError}
+                        </Alert>
+                      )}
+                      <div className="hs-field">
+                        <label className="hs-label" htmlFor="modal-member-name">
+                          Member Name
+                        </label>
+                        <input
+                          id="modal-member-name"
+                          type="text"
+                          className="hs-input"
+                          placeholder="e.g., Kabir Mehta"
+                          value={memberDraft.name}
+                          onChange={(e) =>
+                            setMemberDraft((p) => ({ ...p, name: e.target.value }))
+                          }
+                        />
+                      </div>
+                      <div className="hs-field">
+                        <label className="hs-label" htmlFor="modal-member-email">
+                          Member Email
+                        </label>
+                        <input
+                          id="modal-member-email"
+                          type="email"
+                          className="hs-input"
+                          placeholder="kabir@hostel.edu"
+                          value={memberDraft.email}
+                          onChange={(e) =>
+                            setMemberDraft((p) => ({ ...p, email: e.target.value }))
+                          }
+                        />
                       </div>
                     </div>
-                  </div>
 
-                  <p className="group-overview-card__desc">
-                    {group.description || 'Shared expenses group in HostelSplit.'}
-                  </p>
-
-                  <div className="group-overview-card__footer">
-                    <span className="group-card__members">
-                      <UsersIcon size={14} />
-                      <span>
-                        {group.membersCount}{' '}
-                        {group.membersCount === 1 ? 'member' : 'members'}
-                      </span>
-                    </span>
-                    <span
-                      className={`group-balance group-balance--${group.balanceTone}`}
-                    >
-                      {group.netBalance}
-                    </span>
-                  </div>
-                </article>
-              ))}
-            </section>
+                    <div className="hs-modal__footer">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="md"
+                        onClick={() => setMemberModalGroup(null)}
+                        disabled={memberSubmitting}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        size="md"
+                        disabled={memberSubmitting}
+                      >
+                        {memberSubmitting ? 'Adding...' : 'Add Member'}
+                      </Button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
           </>
         )}
 
@@ -321,7 +717,8 @@ function App() {
                   Expenses
                 </h1>
                 <p className="dash-header__subtitle">
-                  {expenses.length} recorded expense entries across your hostel groups.
+                  {expenses.length} recorded expense{' '}
+                  {expenses.length === 1 ? 'entry' : 'entries'} across your hostel groups.
                 </p>
               </div>
               <Button
@@ -336,6 +733,17 @@ function App() {
                 <span>Add Expense</span>
               </Button>
             </section>
+
+            {errorMap.expenses && (
+              <Alert variant="error" title="Could not load expenses">
+                <span className="dash-notice">
+                  <span>{errorMap.expenses}</span>
+                  <Button variant="secondary" size="sm" onClick={loadExpenses}>
+                    Retry
+                  </Button>
+                </span>
+              </Alert>
+            )}
 
             {statusBanner && (
               <Alert variant={statusBanner.variant} title={statusBanner.title}>
@@ -354,52 +762,82 @@ function App() {
             )}
 
             <section className="dash-panel" aria-label="Expense history">
-              <div className="activity-table-wrap">
-                <table className="activity-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Expense</th>
-                      <th scope="col">Group</th>
-                      <th scope="col">Date</th>
-                      <th scope="col">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {expenses.map((item) => (
-                      <tr key={item.id}>
-                        <td>
-                          <p className="activity-title">{item.title}</p>
-                          <p className="activity-meta">{item.paidBy}</p>
-                        </td>
-                        <td>
-                          <span className="activity-group-badge">
-                            {item.groupName}
-                          </span>
-                        </td>
-                        <td className="activity-date">{item.date}</td>
-                        <td>
-                          <span className="activity-amount">{item.amount}</span>
-                          <span
-                            className={`activity-amount-meta activity-amount-meta--${item.shareTone}`}
-                          >
-                            {item.shareLabel}
-                          </span>
-                        </td>
+              {loadingMap.expenses ? (
+                <div className="balances-empty">
+                  <p className="balances-empty__title">Loading expenses...</p>
+                  <p className="balances-empty__text">
+                    Fetching recorded expenses from the server.
+                  </p>
+                </div>
+              ) : expenses.length === 0 ? (
+                <div className="balances-empty">
+                  <p className="balances-empty__title">No expenses yet</p>
+                  <p className="balances-empty__text">
+                    Click &ldquo;Add Expense&rdquo; to log your first shared hostel bill.
+                  </p>
+                </div>
+              ) : (
+                <div className="activity-table-wrap">
+                  <table className="activity-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Expense</th>
+                        <th scope="col">Group</th>
+                        <th scope="col">Date</th>
+                        <th scope="col">Amount</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {expenses.map((item) => (
+                        <tr key={item.id}>
+                          <td>
+                            <p className="activity-title">{item.title}</p>
+                            <p className="activity-meta">{item.paidBy}</p>
+                          </td>
+                          <td>
+                            <span className="activity-group-badge">
+                              {item.groupName}
+                            </span>
+                          </td>
+                          <td className="activity-date">{item.date}</td>
+                          <td>
+                            <span className="activity-amount">{item.amount}</span>
+                            <span
+                              className={`activity-amount-meta activity-amount-meta--${item.shareTone}`}
+                            >
+                              {item.shareLabel}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </section>
           </>
         )}
 
-        {view === 'balances' && <BalancesPage />}
+        {view === 'balances' && (
+          <BalancesPage
+            balances={balancesData.balances}
+            summary={balancesData.summary}
+            loading={Boolean(loadingMap.balances)}
+            error={errorMap.balances || ''}
+            onRetry={loadBalances}
+          />
+        )}
 
         {view === 'settlements' && (
           <SettlementsPage
-            settlements={settlements}
-            currentUserName={currentUser.fullName}
+            settlements={settlementsData.settlements}
+            summary={settlementsData.summary}
+            groups={groups}
+            currentUser={currentUser}
+            loading={Boolean(loadingMap.settlements)}
+            error={errorMap.settlements || ''}
+            onRetry={loadSettlements}
+            onCreateSettlement={handleCreateSettlement}
             onMarkAsSettled={handleMarkAsSettled}
           />
         )}
@@ -440,13 +878,20 @@ function App() {
     <AuthLayout>
       {view === 'signup' ? (
         <SignupPage
-          onNavigateToLogin={() => navigate('login')}
+          onNavigateToLogin={() => {
+            setAuthNotice(null);
+            navigate('login');
+          }}
           onSignupSuccess={handleSignupSuccess}
         />
       ) : (
         <LoginPage
-          onNavigateToSignup={() => navigate('signup')}
+          onNavigateToSignup={() => {
+            setAuthNotice(null);
+            navigate('signup');
+          }}
           onLoginSuccess={handleLoginSuccess}
+          notice={authNotice}
         />
       )}
     </AuthLayout>

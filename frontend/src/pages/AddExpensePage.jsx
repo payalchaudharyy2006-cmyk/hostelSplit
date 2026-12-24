@@ -7,7 +7,7 @@ import {
   formatCurrency,
   formatDisplayDate,
   getInitials,
-} from '../data/mockDashboardData.js';
+} from '../utils/formatters.js';
 import {
   calculateEqualShares,
   hasErrors,
@@ -40,6 +40,7 @@ export function AddExpensePage({
   const [customShares, setCustomShares] = useState({});
   const [errors, setErrors] = useState({});
   const [submitBanner, setSubmitBanner] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const selectedGroup = groups.find((group) => group.id === values.groupId);
   const members = selectedGroup?.members || [];
@@ -117,7 +118,7 @@ export function AddExpensePage({
     setSubmitBanner(null);
   };
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
 
     const validationErrors = validateExpenseForm(values, members, customShares);
@@ -132,67 +133,37 @@ export function AddExpensePage({
       return;
     }
 
-    const totalAmount = Number(values.amount);
-    const splitBreakdown =
-      values.splitType === 'equal'
-        ? equalShares.map(({ member, amount }) => ({
-            memberId: member.id,
-            name: member.name,
-            amount,
-          }))
-        : members.map((member) => ({
-            memberId: member.id,
-            name: member.name,
-            amount: Number(customShares[member.id] || 0),
-          }));
-
-    const isPaidByCurrentUser =
-      selectedPayer?.name === currentUser.fullName ||
-      selectedPayer?.email?.toLowerCase() === currentUser.email?.toLowerCase();
-
-    const currentUserShare = splitBreakdown.find(
-      (entry) =>
-        entry.name === currentUser.fullName ||
-        members.find((m) => m.id === entry.memberId)?.email?.toLowerCase() ===
-          currentUser.email?.toLowerCase()
-    );
-
-    let shareLabel = `${splitBreakdown.length} members split`;
-    let shareTone = 'owed';
-
-    if (isPaidByCurrentUser) {
-      const othersOwe = Math.max(0, totalAmount - (currentUserShare?.amount || 0));
-      shareLabel =
-        othersOwe > 0
-          ? `You get ${formatCurrency(othersOwe)}`
-          : 'Paid for yourself';
-      shareTone = 'owed';
-    } else if (currentUserShare && currentUserShare.amount > 0) {
-      shareLabel = `You owe ${formatCurrency(currentUserShare.amount)}`;
-      shareTone = 'owe';
-    } else {
-      shareLabel = 'Not included';
-      shareTone = 'owed';
-    }
-
-    const newExpense = {
-      id: `exp-${Date.now()}`,
-      title: values.description.trim(),
-      paidBy: isPaidByCurrentUser
-        ? 'Paid by you'
-        : `Paid by ${selectedPayer?.name || 'Member'}`,
-      groupId: selectedGroup.id,
-      groupName: selectedGroup.name,
-      date: formatDisplayDate(values.date),
-      rawAmount: totalAmount,
-      amount: formatCurrency(totalAmount),
+    const payload = {
+      description: values.description.trim(),
+      amount: Number(values.amount),
+      groupId: values.groupId,
+      paidBy: values.paidBy,
+      date: values.date,
       splitType: values.splitType,
-      splits: splitBreakdown,
-      shareLabel,
-      shareTone,
+      ...(values.splitType === 'custom'
+        ? {
+            splits: members.map((member) => ({
+              memberId: member.id,
+              email: member.email,
+              amount: Number(customShares[member.id] || 0),
+            })),
+          }
+        : {}),
     };
 
-    onSaveExpense(newExpense);
+    setSubmitting(true);
+    setSubmitBanner(null);
+    try {
+      await onSaveExpense(payload);
+    } catch (error) {
+      setSubmitBanner({
+        variant: 'error',
+        title: 'Could not save expense',
+        message: error.message || 'Unable to save expense right now.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   let customStatusClass = 'neutral';
@@ -554,11 +525,17 @@ export function AddExpensePage({
               variant="secondary"
               size="md"
               onClick={onCancel}
+              disabled={submitting}
             >
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="md">
-              Save Expense
+            <Button
+              type="submit"
+              variant="primary"
+              size="md"
+              disabled={submitting}
+            >
+              {submitting ? 'Saving Expense...' : 'Save Expense'}
             </Button>
           </div>
         </div>
@@ -615,8 +592,7 @@ export function AddExpensePage({
           </div>
 
           <div className="group-preview__tip">
-            Expenses are stored in local browser state for this UI preview.
-            Backend saving will be added in a later phase.
+            Expenses and calculated splits are validated and saved on the backend.
           </div>
         </aside>
       </form>

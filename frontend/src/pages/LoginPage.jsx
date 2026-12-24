@@ -10,15 +10,16 @@ import {
   validateLoginPassword,
 } from '../utils/validation.js';
 
-export function LoginPage({ onNavigateToSignup, onLoginSuccess }) {
+export function LoginPage({ onNavigateToSignup, onLoginSuccess, notice }) {
   const [values, setValues] = useState({
     email: '',
     password: '',
-    rememberMe: false,
+    rememberMe: true,
   });
   const [errors, setErrors] = useState({});
   const [touched, setTouched] = useState({});
-  const [feedback, setFeedback] = useState(null);
+  const [feedback, setFeedback] = useState(notice || null);
+  const [submitting, setSubmitting] = useState(false);
 
   const validateField = (name, nextValues) => {
     if (name === 'email') return validateEmail(nextValues.email);
@@ -60,7 +61,7 @@ export function LoginPage({ onNavigateToSignup, onLoginSuccess }) {
     });
   };
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
 
     const validationErrors = validateLoginForm(values);
@@ -77,21 +78,25 @@ export function LoginPage({ onNavigateToSignup, onLoginSuccess }) {
     }
 
     const trimmedEmail = values.email.trim();
-    if (onLoginSuccess) {
-      onLoginSuccess({
+    if (!onLoginSuccess) return;
+
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await onLoginSuccess({
         email: trimmedEmail,
+        password: values.password,
         rememberMe: values.rememberMe,
       });
-      return;
+    } catch (error) {
+      setFeedback({
+        variant: 'error',
+        title: 'Login failed',
+        message: error.message || 'Unable to log in right now. Please try again.',
+      });
+    } finally {
+      setSubmitting(false);
     }
-
-    setFeedback({
-      variant: 'success',
-      title: 'Login form validated',
-      message: values.rememberMe
-        ? `Ready to sign in as ${trimmedEmail} (Remember me enabled). Real authentication is not connected yet.`
-        : `Ready to sign in as ${trimmedEmail}. Real authentication is not connected yet.`,
-    });
   };
 
   return (
@@ -165,8 +170,14 @@ export function LoginPage({ onNavigateToSignup, onLoginSuccess }) {
           </button>
         </div>
 
-        <Button type="submit" variant="primary" size="md" fullWidth>
-          Log in
+        <Button
+          type="submit"
+          variant="primary"
+          size="md"
+          fullWidth
+          disabled={submitting}
+        >
+          {submitting ? 'Logging in...' : 'Log in'}
         </Button>
       </form>
 

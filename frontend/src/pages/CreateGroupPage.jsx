@@ -8,10 +8,7 @@ import {
   TrashIcon,
   UserPlusIcon,
 } from '../components/icons.jsx';
-import {
-  getInitials,
-  GROUP_CATEGORIES,
-} from '../data/mockDashboardData.js';
+import { getInitials, GROUP_CATEGORIES } from '../utils/formatters.js';
 import {
   hasErrors,
   validateCreateGroupForm,
@@ -31,6 +28,7 @@ export function CreateGroupPage({ onCreateGroup, onCancel }) {
   const [memberErrors, setMemberErrors] = useState({});
   const [nameTouched, setNameTouched] = useState(false);
   const [submitBanner, setSubmitBanner] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const handleGroupChange = (event) => {
     const { name, value } = event.target;
@@ -107,7 +105,7 @@ export function CreateGroupPage({ onCreateGroup, onCancel }) {
     });
   };
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
 
     const validationErrors = validateCreateGroupForm(values, members);
@@ -123,20 +121,26 @@ export function CreateGroupPage({ onCreateGroup, onCancel }) {
       return;
     }
 
-    const trimmedName = values.name.trim();
-    const newGroup = {
-      id: `grp-${Date.now()}`,
-      name: trimmedName,
-      initials: getInitials(trimmedName),
+    const payload = {
+      name: values.name.trim(),
       category: values.category,
       description: values.description.trim(),
-      members,
-      membersCount: members.length,
-      netBalance: '₹0',
-      balanceTone: 'settled',
+      members: members.map(({ name, email }) => ({ name, email })),
     };
 
-    onCreateGroup(newGroup);
+    setSubmitting(true);
+    setSubmitBanner(null);
+    try {
+      await onCreateGroup(payload);
+    } catch (error) {
+      setSubmitBanner({
+        variant: 'error',
+        title: 'Could not create group',
+        message: error.message || 'Unable to save group right now.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const previewName = values.name.trim() || 'Your group name';
@@ -368,11 +372,17 @@ export function CreateGroupPage({ onCreateGroup, onCancel }) {
               variant="secondary"
               size="md"
               onClick={onCancel}
+              disabled={submitting}
             >
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="md">
-              Create Group
+            <Button
+              type="submit"
+              variant="primary"
+              size="md"
+              disabled={submitting}
+            >
+              {submitting ? 'Creating Group...' : 'Create Group'}
             </Button>
           </div>
         </div>
@@ -408,8 +418,7 @@ export function CreateGroupPage({ onCreateGroup, onCancel }) {
           </div>
 
           <div className="group-preview__tip">
-            Tip: Changes are stored in local browser state for this UI preview.
-            Backend saving will be added in a later phase.
+            Tip: Groups are saved directly to MongoDB via the HostelSplit API.
           </div>
         </aside>
       </form>

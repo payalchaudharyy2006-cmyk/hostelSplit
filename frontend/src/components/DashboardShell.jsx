@@ -4,6 +4,7 @@ import { TopNavbar } from './TopNavbar.jsx';
 
 export function DashboardShell({
   user,
+  notifications = [],
   activeSection,
   onSelectSection,
   onLogout,
@@ -22,7 +23,11 @@ export function DashboardShell({
       />
 
       <div className="app-main">
-        <TopNavbar user={user} onOpenMenu={() => setSidebarOpen(true)} />
+        <TopNavbar
+          user={user}
+          notifications={notifications}
+          onOpenMenu={() => setSidebarOpen(true)}
+        />
         <main className="app-content">{children}</main>
       </div>
     </div>

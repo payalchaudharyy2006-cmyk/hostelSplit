@@ -2,11 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Alert } from '../components/Alert.jsx';
 import { Button } from '../components/Button.jsx';
 import { SummaryCard } from '../components/SummaryCard.jsx';
-import { CheckCircleIcon, XIcon } from '../components/icons.jsx';
-import {
-  formatCurrency,
-  MOCK_SETTLEMENTS,
-} from '../data/mockDashboardData.js';
+import { CheckCircleIcon, PlusIcon, XIcon } from '../components/icons.jsx';
+import { formatCurrency } from '../utils/formatters.js';
 
 const FILTER_OPTIONS = [
   { id: 'all', label: 'All' },
@@ -15,22 +12,40 @@ const FILTER_OPTIONS = [
 ];
 
 export function SettlementsPage({
-  settlements = MOCK_SETTLEMENTS,
-  currentUserName = 'Aarav Sharma',
+  settlements = [],
+  summary = null,
+  groups = [],
+  currentUser = { fullName: '', email: '' },
+  loading = false,
+  error = '',
+  onRetry,
+  onCreateSettlement,
   onMarkAsSettled,
 }) {
   const [activeFilter, setActiveFilter] = useState('all');
   const [detailItem, setDetailItem] = useState(null);
   const [confirmItem, setConfirmItem] = useState(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createValues, setCreateValues] = useState({
+    groupId: '',
+    fromEmail: '',
+    toEmail: '',
+    amount: '',
+    note: '',
+  });
+  const [createError, setCreateError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [banner, setBanner] = useState(null);
 
   useEffect(() => {
-    if (!detailItem && !confirmItem) return undefined;
+    if (!detailItem && !confirmItem && !createOpen) return undefined;
 
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
         if (confirmItem) {
           setConfirmItem(null);
+        } else if (createOpen) {
+          setCreateOpen(false);
         } else {
           setDetailItem(null);
         }
@@ -39,24 +54,23 @@ export function SettlementsPage({
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [detailItem, confirmItem]);
+  }, [detailItem, confirmItem, createOpen]);
 
   const stats = useMemo(() => {
     const pendingList = settlements.filter((item) => item.status === 'pending');
     const completedList = settlements.filter(
       (item) => item.status === 'completed'
     );
-    const totalToSettle = pendingList.reduce(
-      (sum, item) => sum + item.amount,
-      0
-    );
+    const totalToSettle =
+      summary?.totalToSettle ??
+      pendingList.reduce((sum, item) => sum + item.amount, 0);
 
     return {
-      pendingCount: pendingList.length,
-      completedCount: completedList.length,
+      pendingCount: summary?.pendingCount ?? pendingList.length,
+      completedCount: summary?.completedCount ?? completedList.length,
       totalToSettle,
     };
-  }, [settlements]);
+  }, [settlements, summary]);
 
   const filteredSettlements = useMemo(() => {
     if (activeFilter === 'all') return settlements;
@@ -69,13 +83,84 @@ export function SettlementsPage({
     return settlements.length;
   };
 
-  const formatPartyLabel = (name) => {
-    const isYou = name === currentUserName || name === 'Aarav Sharma';
+  const formatPartyLabel = (name, email) => {
+    const userEmail = currentUser?.email?.toLowerCase();
+    const isYou =
+      (email && userEmail && email.toLowerCase() === userEmail) ||
+      (name && currentUser?.fullName && name === currentUser.fullName);
     return {
       primary: isYou ? 'You' : name,
-      sub: isYou ? currentUserName : '',
+      sub: isYou ? currentUser.fullName : '',
       isYou,
     };
+  };
+
+  const selectedGroup = groups.find((g) => g.id === createValues.groupId);
+  const groupMembers = selectedGroup?.members || [];
+
+  const handleOpenCreate = () => {
+    setCreateError('');
+    setCreateValues({
+      groupId: groups[0]?.id || '',
+      fromEmail: '',
+      toEmail: '',
+      amount: '',
+      note: '',
+    });
+    setCreateOpen(true);
+  };
+
+  const handleCreateSubmit = async (event) => {
+    event.preventDefault();
+    setCreateError('');
+
+    const numericAmount = Number(createValues.amount);
+    if (!createValues.groupId) {
+      setCreateError('Please select a group.');
+      return;
+    }
+    if (!createValues.fromEmail || !createValues.toEmail) {
+      setCreateError('Please select both who owes and who receives.');
+      return;
+    }
+    if (createValues.fromEmail === createValues.toEmail) {
+      setCreateError('Payer and receiver cannot be the same person.');
+      return;
+    }
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setCreateError('Settlement amount must be greater than zero.');
+      return;
+    }
+
+    const fromMember = groupMembers.find(
+      (m) => m.email === createValues.fromEmail
+    );
+    const toMember = groupMembers.find((m) => m.email === createValues.toEmail);
+
+    setSubmitting(true);
+    try {
+      await onCreateSettlement({
+        groupId: createValues.groupId,
+        fromEmail: createValues.fromEmail,
+        fromName: fromMember?.name || createValues.fromEmail,
+        toEmail: createValues.toEmail,
+        toName: toMember?.name || createValues.toEmail,
+        amount: numericAmount,
+        note: createValues.note.trim(),
+      });
+      setCreateOpen(false);
+      setBanner({
+        variant: 'success',
+        title: 'Settlement created',
+        message: `${fromMember?.name || createValues.fromEmail} → ${
+          toMember?.name || createValues.toEmail
+        } (${formatCurrency(numericAmount)}) added as Pending.`,
+      });
+    } catch (err) {
+      setCreateError(err.message || 'Could not create settlement.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleRequestSettle = (item) => {
@@ -83,22 +168,31 @@ export function SettlementsPage({
     setConfirmItem(item);
   };
 
-  const handleConfirmSettle = () => {
-    if (!confirmItem) return;
+  const handleConfirmSettle = async () => {
+    if (!confirmItem || !onMarkAsSettled) return;
 
     const target = confirmItem;
-    if (onMarkAsSettled) {
-      onMarkAsSettled(target.id);
+    setSubmitting(true);
+    try {
+      await onMarkAsSettled(target.id);
+      setBanner({
+        variant: 'success',
+        title: 'Settlement marked as completed',
+        message: `${target.fromName} → ${target.toName} (${formatCurrency(
+          target.amount
+        )}) in ${target.groupName} has been moved to Completed.`,
+      });
+      setConfirmItem(null);
+    } catch (err) {
+      setBanner({
+        variant: 'error',
+        title: 'Could not mark settlement',
+        message: err.message || 'Unable to update settlement right now.',
+      });
+      setConfirmItem(null);
+    } finally {
+      setSubmitting(false);
     }
-
-    setBanner({
-      variant: 'success',
-      title: 'Settlement marked as completed',
-      message: `${target.fromName} → ${target.toName} (${formatCurrency(
-        target.amount
-      )}) in ${target.groupName} has been moved to Completed.`,
-    });
-    setConfirmItem(null);
   };
 
   return (
@@ -109,10 +203,34 @@ export function SettlementsPage({
             Settlements
           </h1>
           <p className="dash-header__subtitle">
-            Review pending transfers, inspect details, and mark payments as settled.
+            Record transfers, inspect details, and mark payments as settled.
           </p>
         </div>
+        {onCreateSettlement && (
+          <Button
+            variant="primary"
+            size="md"
+            onClick={handleOpenCreate}
+            disabled={groups.length === 0}
+          >
+            <PlusIcon size={16} />
+            <span>Create Settlement</span>
+          </Button>
+        )}
       </section>
+
+      {error && (
+        <Alert variant="error" title="Could not load settlements">
+          <span className="dash-notice">
+            <span>{error}</span>
+            {onRetry && (
+              <Button variant="secondary" size="sm" onClick={onRetry}>
+                Retry
+              </Button>
+            )}
+          </span>
+        </Alert>
+      )}
 
       {banner && (
         <Alert variant={banner.variant} title={banner.title}>
@@ -166,7 +284,7 @@ export function SettlementsPage({
                 Settlement List
               </h2>
               <p className="dash-panel__subtitle">
-                Sample settlement records using local state
+                Live settlement records saved in MongoDB
               </p>
             </div>
 
@@ -199,13 +317,22 @@ export function SettlementsPage({
           </div>
         </div>
 
-        {filteredSettlements.length === 0 ? (
+        {loading ? (
+          <div className="balances-empty">
+            <p className="balances-empty__title">Loading settlements...</p>
+            <p className="balances-empty__text">
+              Fetching pending and completed transfers.
+            </p>
+          </div>
+        ) : filteredSettlements.length === 0 ? (
           <div className="balances-empty">
             <p className="balances-empty__title">No settlements found</p>
             <p className="balances-empty__text">
-              {activeFilter === 'pending'
-                ? 'Everything is settled up! Check Completed to review past payments.'
-                : 'No settlements match the selected filter yet.'}
+              {settlements.length === 0
+                ? 'Create a settlement record to start tracking repayments.'
+                : activeFilter === 'pending'
+                  ? 'Everything is settled up! Check Completed to review past payments.'
+                  : 'No settlements match the selected filter yet.'}
             </p>
           </div>
         ) : (
@@ -227,8 +354,8 @@ export function SettlementsPage({
               </thead>
               <tbody>
                 {filteredSettlements.map((item) => {
-                  const from = formatPartyLabel(item.fromName);
-                  const to = formatPartyLabel(item.toName);
+                  const from = formatPartyLabel(item.fromName, item.fromEmail);
+                  const to = formatPartyLabel(item.toName, item.toEmail);
                   const isPending = item.status === 'pending';
 
                   return (
@@ -322,6 +449,181 @@ export function SettlementsPage({
           </span>
         </footer>
       </section>
+
+      {/* Create Settlement Modal */}
+      {createOpen && (
+        <div
+          className="hs-modal-backdrop"
+          onClick={() => !submitting && setCreateOpen(false)}
+          role="presentation"
+        >
+          <div
+            className="hs-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-settlement-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="hs-modal__header">
+              <div>
+                <h2 id="create-settlement-title" className="hs-modal__title">
+                  Create Settlement
+                </h2>
+                <p className="hs-modal__subtitle">
+                  Record a pending payment between group members
+                </p>
+              </div>
+              <button
+                type="button"
+                className="hs-modal__close"
+                onClick={() => setCreateOpen(false)}
+                aria-label="Close create settlement dialog"
+              >
+                <XIcon size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateSubmit} noValidate>
+              <div className="hs-modal__body">
+                {createError && (
+                  <Alert variant="error" title="Validation error">
+                    {createError}
+                  </Alert>
+                )}
+
+                <div className="hs-field">
+                  <label className="hs-label" htmlFor="set-group">
+                    Group
+                  </label>
+                  <select
+                    id="set-group"
+                    className="hs-select"
+                    value={createValues.groupId}
+                    onChange={(e) =>
+                      setCreateValues({
+                        ...createValues,
+                        groupId: e.target.value,
+                        fromEmail: '',
+                        toEmail: '',
+                      })
+                    }
+                  >
+                    <option value="">Select a group...</option>
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="hs-field">
+                  <label className="hs-label" htmlFor="set-from">
+                    Owes (Payer)
+                  </label>
+                  <select
+                    id="set-from"
+                    className="hs-select"
+                    value={createValues.fromEmail}
+                    onChange={(e) =>
+                      setCreateValues((p) => ({ ...p, fromEmail: e.target.value }))
+                    }
+                    disabled={!selectedGroup}
+                  >
+                    <option value="">Select member who owes...</option>
+                    {groupMembers.map((m) => (
+                      <option key={m.email} value={m.email}>
+                        {m.name} ({m.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="hs-field">
+                  <label className="hs-label" htmlFor="set-to">
+                    Receives (Payee)
+                  </label>
+                  <select
+                    id="set-to"
+                    className="hs-select"
+                    value={createValues.toEmail}
+                    onChange={(e) =>
+                      setCreateValues((p) => ({ ...p, toEmail: e.target.value }))
+                    }
+                    disabled={!selectedGroup}
+                  >
+                    <option value="">Select member who receives...</option>
+                    {groupMembers.map((m) => (
+                      <option key={m.email} value={m.email}>
+                        {m.name} ({m.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="hs-field">
+                  <label className="hs-label" htmlFor="set-amount">
+                    Amount
+                  </label>
+                  <div className="hs-input-wrapper">
+                    <span className="hs-input-prefix" aria-hidden="true">
+                      ₹
+                    </span>
+                    <input
+                      id="set-amount"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="0.00"
+                      className="hs-input hs-input--with-prefix"
+                      value={createValues.amount}
+                      onChange={(e) =>
+                        setCreateValues((p) => ({ ...p, amount: e.target.value }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="hs-field">
+                  <label className="hs-label" htmlFor="set-note">
+                    Note (optional)
+                  </label>
+                  <input
+                    id="set-note"
+                    type="text"
+                    className="hs-input"
+                    placeholder="e.g., Monthly Wi-Fi reimbursement"
+                    value={createValues.note}
+                    onChange={(e) =>
+                      setCreateValues((p) => ({ ...p, note: e.target.value }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="hs-modal__footer">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  onClick={() => setCreateOpen(false)}
+                  disabled={submitting}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  disabled={submitting}
+                >
+                  {submitting ? 'Saving...' : 'Save Settlement'}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Settlement Details Modal */}
       {detailItem && (
@@ -455,7 +757,7 @@ export function SettlementsPage({
       {confirmItem && (
         <div
           className="hs-modal-backdrop"
-          onClick={() => setConfirmItem(null)}
+          onClick={() => !submitting && setConfirmItem(null)}
           role="presentation"
         >
           <div
@@ -471,7 +773,7 @@ export function SettlementsPage({
                   Confirm Settlement
                 </h2>
                 <p className="hs-modal__subtitle">
-                  Move this payment to Completed in your local preview
+                  Mark this payment as completed in MongoDB
                 </p>
               </div>
               <button
@@ -518,6 +820,7 @@ export function SettlementsPage({
                 variant="secondary"
                 size="md"
                 onClick={() => setConfirmItem(null)}
+                disabled={submitting}
               >
                 Cancel
               </Button>
@@ -525,9 +828,12 @@ export function SettlementsPage({
                 variant="primary"
                 size="md"
                 onClick={handleConfirmSettle}
+                disabled={submitting}
               >
                 <CheckCircleIcon size={16} />
-                <span>Confirm &amp; Mark Settled</span>
+                <span>
+                  {submitting ? 'Updating...' : 'Confirm & Mark Settled'}
+                </span>
               </Button>
             </div>
           </div>

@@ -64,7 +64,7 @@ export function AuthLayout({ children }) {
           </div>
           {children}
           <p className="auth-meta">
-            Module 1 UI preview &middot; Backend authentication is not connected yet.
+            HostelSplit &middot; Secure JWT-authenticated expense sharing
           </p>
         </div>
       </main>
