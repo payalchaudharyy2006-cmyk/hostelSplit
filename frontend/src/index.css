@@ -1,30 +1,46 @@
-* {
+@import './styles/tokens.css';
+@import './styles/components.css';
+@import './styles/auth.css';
+@import './styles/dashboard.css';
+@import './styles/groups.css';
+@import './styles/expenses.css';
+@import './styles/balances.css';
+@import './styles/settlements.css';
+
+/* ==========================================================================
+   Base Reset & Global Typography
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
   box-sizing: border-box;
+}
+
+html {
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 body {
   margin: 0;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  background-color: #f8fafc;
-  color: #0f172a;
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  color: var(--color-text-primary);
+  background-color: var(--color-bg-page);
 }
 
-.app {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 2rem;
-  text-align: center;
+img,
+svg {
+  display: block;
 }
 
-.app h1 {
-  margin: 0 0 0.5rem;
-  font-size: 2rem;
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
-.app p {
-  margin: 0;
-  color: #475569;
-}
