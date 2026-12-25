@@ -11,14 +11,22 @@ import settlementRoutes from './routes/settlementRoutes.js';
 
 import { AppError } from './utils/AppError.js';
 
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://hostelsplit-frontend-sandy.vercel.app',
+];
+
 function parseAllowedOrigins() {
   const configured = process.env.CLIENT_URL || 'http://localhost:5173';
-  return new Set(
-    configured
-      .split(',')
-      .map((origin) => origin.trim().replace(/\/+$/, ''))
-      .filter(Boolean)
-  );
+  const origins = new Set(DEFAULT_ALLOWED_ORIGINS);
+
+  for (const origin of configured.split(',')) {
+    const normalized = origin.trim().replace(/\/+$/, '');
+    if (normalized) {
+      origins.add(normalized);
+    }
+  }
+
+  return origins;
 }
 
 export function createApp() {
@@ -27,20 +35,24 @@ export function createApp() {
   app.set('trust proxy', 1);
 
   const allowedOrigins = parseAllowedOrigins();
-  app.use(
-    cors({
-      origin(origin, callback) {
-        // Allow non-browser requests (e.g., Render health checks, server probes)
-        if (!origin) return callback(null, true);
-        const normalized = origin.trim().replace(/\/+$/, '');
-        if (allowedOrigins.has(normalized)) {
-          return callback(null, true);
-        }
-        return callback(new AppError('Origin not allowed by CORS policy.', 403));
-      },
-      credentials: true,
-    })
-  );
+  const corsMiddleware = cors({
+    origin(origin, callback) {
+      // Allow non-browser requests (e.g., Render health checks, server probes)
+      if (!origin) return callback(null, true);
+      const normalized = origin.trim().replace(/\/+$/, '');
+      if (allowedOrigins.has(normalized)) {
+        return callback(null, true);
+      }
+      return callback(new AppError('Origin not allowed by CORS policy.', 403));
+    },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    credentials: true,
+    optionsSuccessStatus: 204,
+  });
+
+  app.use(corsMiddleware);
+  app.options(/.*/, corsMiddleware);
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
