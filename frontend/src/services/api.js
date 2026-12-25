@@ -1,4 +1,11 @@
-const API_BASE = '/api';
+const rawApiUrl = (import.meta.env.VITE_API_URL || '')
+  .trim()
+  .replace(/\/+$/, '');
+const API_BASE = rawApiUrl
+  ? rawApiUrl.endsWith('/api')
+    ? rawApiUrl
+    : `${rawApiUrl}/api`
+  : '/api';
 const TOKEN_KEY = 'hostelsplit_token';
 
 let unauthorizedHandler = null;
@@ -50,7 +57,9 @@ export async function apiRequest(path, options = {}) {
     });
   } catch {
     const networkError = new Error(
-      'Unable to reach the server. Make sure the backend is running on port 5000.'
+      rawApiUrl
+        ? 'Unable to reach the server. Please check your internet connection and try again.'
+        : 'Unable to reach the server. Make sure the backend is running on port 5000.'
     );
     networkError.status = 0;
     throw networkError;

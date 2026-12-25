@@ -88,8 +88,13 @@ export function calculatePercentageShares(totalPaise, entries) {
     };
   });
 
+  const totalScaledPct = computed.reduce(
+    (sum, item) => sum + Math.round(item.pct * PERCENT_SCALE),
+    0
+  );
   const allocated = computed.reduce((sum, item) => sum + item.basePaise, 0);
-  let remaining = safeTotal - allocated;
+  const remaining =
+    totalScaledPct === PERCENT_TOTAL_SCALED ? safeTotal - allocated : 0;
 
   const byRemainder = [...computed].sort((a, b) => {
     if (b.remainderNumerator !== a.remainderNumerator) {

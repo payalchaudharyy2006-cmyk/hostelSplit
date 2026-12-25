@@ -9,13 +9,35 @@ import expenseRoutes from './routes/expenseRoutes.js';
 import groupRoutes from './routes/groupRoutes.js';
 import settlementRoutes from './routes/settlementRoutes.js';
 
+import { AppError } from './utils/AppError.js';
+
+function parseAllowedOrigins() {
+  const configured = process.env.CLIENT_URL || 'http://localhost:5173';
+  return new Set(
+    configured
+      .split(',')
+      .map((origin) => origin.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+}
+
 export function createApp() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
 
-  const allowedOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
+  const allowedOrigins = parseAllowedOrigins();
   app.use(
     cors({
-      origin: allowedOrigin,
+      origin(origin, callback) {
+        // Allow non-browser requests (e.g., Render health checks, server probes)
+        if (!origin) return callback(null, true);
+        const normalized = origin.trim().replace(/\/+$/, '');
+        if (allowedOrigins.has(normalized)) {
+          return callback(null, true);
+        }
+        return callback(new AppError('Origin not allowed by CORS policy.', 403));
+      },
       credentials: true,
     })
   );
