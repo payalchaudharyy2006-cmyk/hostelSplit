@@ -48,7 +48,7 @@ Students living in hostels and shared apartments frequently split bills for Wi-F
 | **Database** | MongoDB Atlas with Mongoose 9 |
 | **Authentication** | JSON Web Tokens (`jsonwebtoken`, HS256 pinned) + `bcryptjs` password hashing |
 | **DSA Concepts** | Integer-paise fixed-point arithmetic, largest-remainder rounding, greedy minimum-cash-flow matching, hash-map ledger aggregation |
-| **Deployment Targets** | Frontend: Vercel (`frontend/vercel.json`) · Backend: Render (`render.yaml`) · Database: MongoDB Atlas *(deployment pending)* |
+| **Deployment Targets** | Frontend: [Vercel](https://hostelsplit-frontend-sandy.vercel.app) · Backend: [Render](https://hostelsplit-backend-0p4i.onrender.com) · Database: MongoDB Atlas |
 
 ---
 
@@ -182,7 +182,7 @@ Deployment configuration files are prepared in the repository:
 - **Frontend (Vercel):** `frontend/vercel.json` (output: `dist`, SPA rewrite to `/index.html`, security headers).
 - **Database:** MongoDB Atlas.
 
-> **Deployment Status:** **Pending.** Production configuration has been completed and verified locally, but live Render and Vercel deployments have not yet been executed. Deployed URLs will be added here once live.
+> **Deployment Status:** **Live.** The frontend is deployed on Vercel and the backend API is deployed on Render. The backend health endpoint is available at [ `/api/health` ](https://hostelsplit-backend-0p4i.onrender.com/api/health). Configure the production frontend to use the Render API URL through `VITE_API_URL`. The backend CORS configuration allows the deployed Vercel origin.
 
 ---
 
@@ -261,9 +261,7 @@ Verified across **Phases 1–7** (all temporary test records cleaned up from Atl
 
 ## 15. Contributors & Acknowledgements
 
-- **Student / Author:** Payal . (Roll Number: `25119032`)
-- **Department:** Production and Industrial Engineering
+- **Student Project:** Hostel expense sharing and settlement application
 - **Institution:** Indian Institute of Technology Roorkee
-- **Academic Year:** 2026–27
-- **Project Guide:** Not Applicable
+- **Department:** Production and Industrial Engineering
 - Built with [React](https://react.dev/), [Vite](https://vite.dev/), [Express](https://expressjs.com/), [Mongoose](https://mongoosejs.com/), and [MongoDB Atlas](https://www.mongodb.com/atlas).
